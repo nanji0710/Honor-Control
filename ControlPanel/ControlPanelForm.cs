@@ -1886,8 +1886,14 @@ internal sealed class ControlPanelForm : Form
                 return;
             }
 
-            _pages[index] = page;
+            // SetWindowTheme sends WM_THEMECHANGED. Apply it while the new page is hidden
+            // so its native scroll bars do not repaint with a new theme after it is shown.
+            page.Visible = false;
+            WindowChrome.ApplyScrollBars(page);
             _host.Controls.Add(page);
+            if (_host.IsHandleCreated)
+                _ = page.Handle;
+            _pages[index] = page;
         }
 
         if (_selected == index)
@@ -1905,9 +1911,6 @@ internal sealed class ControlPanelForm : Form
         // Start the rail transition after the target page is ready so first-time construction
         // never consumes the animation's opening frames, and failed builds never animate.
         StartNavIndicatorTransition(previousSelected, index);
-        // The page scrolls on its own, so its scroll bars are themed separately
-        // from the form's frame.
-        WindowChrome.ApplyScrollBars(page);
         page.RefreshState();
 
         // The overview always shows current values: it is visible only while

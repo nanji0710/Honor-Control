@@ -1,3 +1,9 @@
+## Unreleased
+
+Fixed:
+
+- The control panel no longer reapplies the scrollbar theme when switching between pages, preventing the scrollbar from flashing.
+
 ## Honor MagicBook Helper 3.2.0
 
 Added:
