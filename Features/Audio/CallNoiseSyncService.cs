@@ -30,6 +30,7 @@ internal sealed class CallNoiseSyncService : IDisposable
     private readonly Action<Action, Action, Action<bool, CallNoiseReductionWriteStatus>> _subscribeEvents;
     private readonly Action<Action, Action, Action<bool, CallNoiseReductionWriteStatus>> _unsubscribeEvents;
     private readonly Func<bool>? _customRegisterNotifications;
+    private readonly TimeProvider _timeProvider;
     private readonly int _debounceMilliseconds;
     private readonly int _busyRetryMilliseconds;
     private readonly int _probeCooldownRetryMilliseconds;
@@ -39,7 +40,7 @@ internal sealed class CallNoiseSyncService : IDisposable
     private readonly int _maxReadErrorRetries;
     private CoreAudio.IMMDeviceEnumerator? _enumerator;
     private IntPtr _clientPtr;
-    private System.Threading.Timer? _debounceTimer;
+    private ITimer? _debounceTimer;
     private string _pendingReason = string.Empty;
     private long _eventGeneration;
     private bool _pendingReplayAfterResolve;
@@ -98,7 +99,8 @@ internal sealed class CallNoiseSyncService : IDisposable
         int readErrorRetryMilliseconds,
         int maxBusyRetries,
         int maxProbeCooldownRetries,
-        int maxReadErrorRetries)
+        int maxReadErrorRetries,
+        TimeProvider? timeProvider = null)
     {
         _client = new NotificationClient(ScheduleSync);
         _runSync = runSync;
@@ -110,6 +112,7 @@ internal sealed class CallNoiseSyncService : IDisposable
         _subscribeEvents = subscribeEvents;
         _unsubscribeEvents = unsubscribeEvents;
         _customRegisterNotifications = customRegisterNotifications;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _debounceMilliseconds = debounceMilliseconds;
         _busyRetryMilliseconds = busyRetryMilliseconds;
         _probeCooldownRetryMilliseconds = probeCooldownRetryMilliseconds;
@@ -158,7 +161,7 @@ internal sealed class CallNoiseSyncService : IDisposable
             {
                 if (!_disposed && _debounceTimer is null)
                 {
-                    _debounceTimer = new System.Threading.Timer(OnDebounceTick, null, Timeout.Infinite, Timeout.Infinite);
+                    _debounceTimer = CreateDebounceTimer();
                     _eventsSubscribed = true;
                     attached = true;
                 }
@@ -200,9 +203,9 @@ internal sealed class CallNoiseSyncService : IDisposable
             {
                 if (!_disposed && _debounceTimer is null)
                 {
+                    _debounceTimer = CreateDebounceTimer();
                     _enumerator = enumerator;
                     _clientPtr = clientPtr;
-                    _debounceTimer = new System.Threading.Timer(OnDebounceTick, null, Timeout.Infinite, Timeout.Infinite);
                     _eventsSubscribed = true;
                     comAttached = true;
                 }
@@ -237,7 +240,7 @@ internal sealed class CallNoiseSyncService : IDisposable
 
         // Only release resources still owned by this instance so a concurrent Dispose() cannot
         // double-release the COM pair or timer.
-        System.Threading.Timer? ownedTimer = null;
+        ITimer? ownedTimer = null;
         CoreAudio.IMMDeviceEnumerator? ownedEnumerator = null;
         var ownedClientPtr = IntPtr.Zero;
         var ownedUnsubscribe = false;
@@ -301,6 +304,12 @@ internal sealed class CallNoiseSyncService : IDisposable
         return Math.Min(Math.Max(delay, 1), MaxCooldownRetryMilliseconds);
     }
 
+    private ITimer CreateDebounceTimer()
+        => _timeProvider.CreateTimer(OnDebounceTick, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+    private void ScheduleTickLocked(long delayMilliseconds)
+        => _debounceTimer?.Change(TimeSpan.FromMilliseconds(delayMilliseconds), Timeout.InfiniteTimeSpan);
+
     internal void ScheduleSync(string reason)
     {
         lock (_gate)
@@ -314,7 +323,7 @@ internal sealed class CallNoiseSyncService : IDisposable
             _probeRetryCount = 0;
             _readErrorRetryCount = 0;
             _waitingForOwnProbe = false;
-            _debounceTimer.Change(_debounceMilliseconds, Timeout.Infinite);
+            ScheduleTickLocked(_debounceMilliseconds);
         }
     }
 
@@ -330,7 +339,7 @@ internal sealed class CallNoiseSyncService : IDisposable
             _probeRetryCount = 0;
             if (string.IsNullOrEmpty(_pendingReason))
                 _pendingReason = "backend-resolved";
-            _debounceTimer.Change(_debounceMilliseconds, Timeout.Infinite);
+            ScheduleTickLocked(_debounceMilliseconds);
         }
     }
 
@@ -354,7 +363,7 @@ internal sealed class CallNoiseSyncService : IDisposable
                 // The failed probe may have started before the headset arrived; schedule one retry
                 // strictly after its cooldown window closes.
                 _probeRetryCount++;
-                _debounceTimer.Change(ResolveCooldownDelay(_remainingProbeCooldownMs()), Timeout.Infinite);
+                ScheduleTickLocked(ResolveCooldownDelay(_remainingProbeCooldownMs()));
             }
             else
             {
@@ -374,13 +383,13 @@ internal sealed class CallNoiseSyncService : IDisposable
             _busyRetryCount = 0;
             if (string.IsNullOrEmpty(_pendingReason))
                 _pendingReason = "write-completed";
-            _debounceTimer.Change(_debounceMilliseconds, Timeout.Infinite);
+            ScheduleTickLocked(_debounceMilliseconds);
         }
     }
 
     private void OnDebounceTick(object? state)
     {
-        // System.Threading.Timer runs on the ThreadPool; an unhandled exception here terminates
+        // System timers run on the ThreadPool; an unhandled exception here terminates
         // the process, so contain everything including preference reads and retry scheduling.
         try
         {
@@ -416,7 +425,7 @@ internal sealed class CallNoiseSyncService : IDisposable
                             _pendingReplayAfterResolve = false;
                             _waitingForOwnProbe = false;
                             _probeRetryCount = 0;
-                            _debounceTimer.Change(_debounceMilliseconds, Timeout.Infinite);
+                            ScheduleTickLocked(_debounceMilliseconds);
                         }
                         else if (outcome.ProbeStatus == CallNoiseProbeScheduleStatus.Started)
                         {
@@ -442,7 +451,7 @@ internal sealed class CallNoiseSyncService : IDisposable
                                 {
                                     _pendingReplayAfterResolve = true;
                                     _probeRetryCount++;
-                                    _debounceTimer.Change(ResolveCooldownDelay(_remainingProbeCooldownMs()), Timeout.Infinite);
+                                    ScheduleTickLocked(ResolveCooldownDelay(_remainingProbeCooldownMs()));
                                 }
                                 else
                                 {
@@ -461,7 +470,7 @@ internal sealed class CallNoiseSyncService : IDisposable
                             {
                                 _pendingReplayAfterResolve = true;
                                 _probeRetryCount++;
-                                _debounceTimer.Change(ResolveCooldownDelay(outcome.RetryAfterMilliseconds), Timeout.Infinite);
+                                ScheduleTickLocked(ResolveCooldownDelay(outcome.RetryAfterMilliseconds));
                             }
                             else
                             {
@@ -478,7 +487,7 @@ internal sealed class CallNoiseSyncService : IDisposable
                             // In-flight write finished between TryBeginCallNoiseWrite and re-acquiring _gate.
                             _pendingReplayAfterWriteCompleted = false;
                             _busyRetryCount = 0;
-                            _debounceTimer.Change(_debounceMilliseconds, Timeout.Infinite);
+                            ScheduleTickLocked(_debounceMilliseconds);
                         }
                         else
                         {
@@ -486,7 +495,7 @@ internal sealed class CallNoiseSyncService : IDisposable
                             if (_busyRetryCount < _maxBusyRetries)
                             {
                                 _busyRetryCount++;
-                                _debounceTimer.Change(_busyRetryMilliseconds, Timeout.Infinite);
+                                ScheduleTickLocked(_busyRetryMilliseconds);
                             }
                         }
                         break;
@@ -500,7 +509,7 @@ internal sealed class CallNoiseSyncService : IDisposable
                         if (_readErrorRetryCount < _maxReadErrorRetries)
                         {
                             _readErrorRetryCount++;
-                            _debounceTimer.Change(_readErrorRetryMilliseconds, Timeout.Infinite);
+                            ScheduleTickLocked(_readErrorRetryMilliseconds);
                         }
                         else
                         {
@@ -538,7 +547,7 @@ internal sealed class CallNoiseSyncService : IDisposable
 
     public void Dispose()
     {
-        System.Threading.Timer? timer;
+        ITimer? timer;
         CoreAudio.IMMDeviceEnumerator? enumerator;
         IntPtr clientPtr;
         bool unsubscribe;

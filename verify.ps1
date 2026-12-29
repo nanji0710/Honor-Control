@@ -1,10 +1,13 @@
 ﻿$ErrorActionPreference = 'Stop'
 
 $root = $PSScriptRoot
-$tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("HonorMagicBookHelperVerify_" + [System.Guid]::NewGuid().ToString('N'))
+$tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
+$tempDir = Join-Path $tempRoot ("HonorMagicBookHelperVerify_" + [System.Guid]::NewGuid().ToString('N'))
+$tempDirCreated = $false
 
 try {
-    New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $tempDir | Out-Null
+    $tempDirCreated = $true
 
     $csproj = @"
 <Project Sdk="Microsoft.NET.Sdk">
@@ -42,13 +45,31 @@ namespace HonorMagicBookHelper;
 internal static class VerifyMain
 {
     private static int _passed;
+    private static string _currentSuite = "Setup";
 
     [STAThread]
     private static int Main()
     {
-        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        WindowsFormsSynchronizationContext.AutoInstall = false;
+        try
+        {
+            AppLog.UseDirectory(Path.Combine(AppContext.BaseDirectory, "logs"));
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            WindowsFormsSynchronizationContext.AutoInstall = false;
+            VerifySuites();
+            Console.WriteLine($"ALL {_passed} VERIFICATION SUITES PASSED.");
+            return 0;
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"[FAIL] {_currentSuite} after {_passed} passed suites");
+            Console.Error.WriteLine(exception);
+            return 1;
+        }
+    }
 
+    private static void VerifySuites()
+    {
+        Run("Verification.LogIsolation", VerifyLogIsolation);
         Run("ControlPanelForm.TryResolvePageShortcut", VerifyPageShortcuts);
         Run("ControlPanelForm.ShouldSaveBounds", VerifyShouldSaveBounds);
         Run("Controls.Accessibility", VerifyControlAccessibility);
@@ -85,6 +106,8 @@ internal static class VerifyMain
         Run("ForteMediaMicrophoneBackend", VerifyForteMediaMicrophoneBackend);
         Run("SpeakerEffectBackends", VerifySpeakerEffectBackends);
         Run("CallNoiseReductionBackends", VerifyCallNoiseReductionBackends);
+        Run("CallNoiseSyncService.Scheduling", VerifyCallNoiseSyncScheduling);
+        Run("CallNoiseSyncService.SystemTimer", VerifyCallNoiseSyncSystemTimer);
         Run("BiosColorCalibration", VerifyBiosColorCalibration);
         Run("Batch1AuditFixes", VerifyBatch1AuditFixes);
         Run("Batch2AuditFixes", VerifyBatch2AuditFixes);
@@ -97,17 +120,18 @@ internal static class VerifyMain
         Run("PostAuditReviewFixes", VerifyPostAuditReviewFixes);
         Run("ReviewFixes", VerifyReviewFixes);
         Run("OverviewReadAndScheduleRecovery", VerifyOverviewReadAndScheduleRecovery);
-        Run("ReleaseReviewFixes", VerifyReleaseReviewFixes);
-
-        Console.WriteLine($"ALL {_passed} VERIFICATION SUITES PASSED.");
-        return 0;
+        Run("Overview.TouchscreenShortcut", () => VerifyTouchscreenTileReplacement().GetAwaiter().GetResult());
+        Run("Performance.PowerUnlockCommand", VerifyPowerUnlockCommand);
+        Run("Performance.Rollback", VerifyPerformanceRollback);
     }
 
     private static void Run(string name, Action body)
     {
+        _currentSuite = name;
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         body();
         _passed++;
-        Console.WriteLine($"[PASS] {name}");
+        Console.WriteLine($"[PASS] {name} ({stopwatch.ElapsedMilliseconds} ms)");
     }
 
     private static void Assert(bool condition, string message)
@@ -120,6 +144,16 @@ internal static class VerifyMain
     {
         if (!EqualityComparer<T>.Default.Equals(actual, expected))
             throw new InvalidOperationException($"{message}: expected <{expected}>, got <{actual}>.");
+    }
+
+    private static void VerifyLogIsolation()
+    {
+        var expected = Path.Combine(AppContext.BaseDirectory, "logs", "HonorMagicBookHelper.log");
+        AssertEqual(AppLog.FilePath, expected, "verification writes logs inside its temporary build");
+        const string marker = "Verification log isolation marker";
+        AppLog.Info(marker);
+        Assert(File.ReadAllText(expected).Contains(marker, StringComparison.Ordinal),
+            "production logger wrote the marker to the isolated log");
     }
 
     private static void VerifyPageShortcuts()
@@ -4301,241 +4335,6 @@ internal static class VerifyMain
         Assert(!probeSawLockHeld, "write lock is released before scheduling background probe");
         AssertEqual(noBackendUnlocks, 1, "no-backend path releases write lock exactly once");
 
-        // CallNoiseSyncService: exception containment, Started/InFlight/Cooldown probe handoff,
-        // WriteCompleted replay, DeferredReadError retry, Start rollback, and Dispose safety.
-        Action? fireBackendResolved = null;
-        Action? fireProbeFailed = null;
-        Action<bool, CallNoiseReductionWriteStatus>? fireWriteCompleted = null;
-        var serviceErrors = new List<string>();
-        var errorLoggedSignal = new System.Threading.ManualResetEventSlim(false);
-        var serviceCalls = 0;
-        var subscribedCount = 0;
-        var unsubscribedCount = 0;
-        var backendUp = false;
-        var probeInFlight = false;
-        var remainingCooldownMs = 0L;
-        var busyNow = false;
-        var nextSyncSignal = new System.Threading.ManualResetEventSlim(false);
-        var throwOnce = true;
-        var failSubscribeOnce = true;
-        var mode = 0;
-        var reportedCooldownMs = 30L;
-        using (var syncService = new CallNoiseSyncService(
-            reason =>
-            {
-                var call = System.Threading.Interlocked.Increment(ref serviceCalls);
-                if (mode == 0 && throwOnce)
-                {
-                    throwOnce = false;
-                    nextSyncSignal.Set();
-                    throw new InvalidOperationException("boom on timer");
-                }
-                if (mode == 1)
-                {
-                    var outcome = backendUp
-                        ? new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.Completed)
-                        : new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.DeferredNoBackend, CallNoiseProbeScheduleStatus.Started);
-                    nextSyncSignal.Set();
-                    return outcome;
-                }
-                if (mode == 2)
-                {
-                    var outcome = busyNow
-                        ? new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.DeferredBusy)
-                        : new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.Completed);
-                    nextSyncSignal.Set();
-                    return outcome;
-                }
-                if (mode == 3)
-                {
-                    nextSyncSignal.Set();
-                    return new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.DeferredBusy);
-                }
-                if (mode == 4)
-                {
-                    var cooldown = reportedCooldownMs;
-                    nextSyncSignal.Set();
-                    return new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.DeferredNoBackend, CallNoiseProbeScheduleStatus.Cooldown, cooldown);
-                }
-                if (mode == 6)
-                {
-                    var outcome = call == 1
-                        ? new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.DeferredNoBackend, CallNoiseProbeScheduleStatus.InFlight)
-                        : backendUp
-                            ? new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.Completed)
-                            : new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.DeferredNoBackend, CallNoiseProbeScheduleStatus.Started);
-                    nextSyncSignal.Set();
-                    return outcome;
-                }
-                if (mode == 7)
-                {
-                    nextSyncSignal.Set();
-                    return new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.DeferredReadError);
-                }
-                nextSyncSignal.Set();
-                return new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.Completed);
-            },
-            () => backendUp,
-            () => probeInFlight,
-            () => remainingCooldownMs,
-            () => busyNow,
-            (msg, _) =>
-            {
-                serviceErrors.Add(msg);
-                errorLoggedSignal.Set();
-            },
-            (onResolved, onProbeFailed, onCompleted) =>
-            {
-                if (failSubscribeOnce)
-                {
-                    failSubscribeOnce = false;
-                    throw new InvalidOperationException("subscribe failed");
-                }
-                subscribedCount++;
-                fireBackendResolved = onResolved;
-                fireProbeFailed = onProbeFailed;
-                fireWriteCompleted = onCompleted;
-            },
-            (_, _, _) =>
-            {
-                unsubscribedCount++;
-                fireBackendResolved = null;
-                fireProbeFailed = null;
-                fireWriteCompleted = null;
-            },
-            () => true,
-            debounceMilliseconds: 20,
-            busyRetryMilliseconds: 25,
-            probeCooldownRetryMilliseconds: 25,
-            readErrorRetryMilliseconds: 25,
-            maxBusyRetries: 2,
-            maxProbeCooldownRetries: 1,
-            maxReadErrorRetries: 2))
-        {
-            // Failed subscribe rolls back timer/subscription cleanly so Start can succeed next.
-            syncService.Start();
-            AssertEqual(subscribedCount, 0, "failed Start subscribe leaves no active subscription");
-            AssertEqual(unsubscribedCount, 1, "failed Start subscribe rolls back with unsubscribe");
-            syncService.Start();
-            syncService.Start(); // idempotent
-            AssertEqual(subscribedCount, 1, "Start subscribes events once after rollback");
-            serviceErrors.Clear();
-            errorLoggedSignal.Reset();
-
-            // 1) Timer callback swallows exceptions and stays alive for the next event.
-            syncService.ScheduleSync("first-throw");
-            Assert(nextSyncSignal.Wait(TimeSpan.FromSeconds(5)), "first timer tick did not run");
-            Assert(errorLoggedSignal.Wait(TimeSpan.FromSeconds(5)), "timer exception was logged");
-            AssertEqual(serviceErrors.Count, 1, "timer exception recorded once");
-            mode = 5;
-            nextSyncSignal.Reset();
-            syncService.ScheduleSync("after-throw");
-            Assert(nextSyncSignal.Wait(TimeSpan.FromSeconds(5)), "sync service recovered after timer exception");
-
-            // 2) Started probe waits for BackendResolved (no blind timer) and stops if its own probe fails.
-            mode = 1;
-            backendUp = false;
-            probeInFlight = true;
-            nextSyncSignal.Reset();
-            serviceCalls = 0;
-            syncService.ScheduleSync("plug-starts-probe");
-            Assert(nextSyncSignal.Wait(TimeSpan.FromSeconds(5)), "Started probe tick ran");
-            System.Threading.Thread.Sleep(100);
-            AssertEqual(serviceCalls, 1, "Started probe does not run blind timer retry while in flight");
-            probeInFlight = false;
-            fireProbeFailed?.Invoke();
-            System.Threading.Thread.Sleep(100);
-            AssertEqual(serviceCalls, 1, "own failed probe stops cleanly without looping");
-            // Fresh event whose own Started probe succeeds replays once on BackendResolved.
-            probeInFlight = true;
-            nextSyncSignal.Reset();
-            syncService.ScheduleSync("plug-starts-probe-ok");
-            Assert(nextSyncSignal.Wait(TimeSpan.FromSeconds(5)), "second Started probe tick ran");
-            // Reset before publishing completion, and publish backendUp before clearing probeInFlight
-            // to match CallNoiseReductionController's real memory/lock ordering.
-            nextSyncSignal.Reset();
-            backendUp = true;
-            probeInFlight = false;
-            fireBackendResolved?.Invoke();
-            Assert(nextSyncSignal.Wait(TimeSpan.FromSeconds(5)), "BackendResolved replayed deferred sync");
-            AssertEqual(serviceCalls, 3, "BackendResolved triggered one replay");
-
-            // 3) Pre-existing InFlight probe that fails triggers one retry strictly after remaining cooldown.
-            mode = 6;
-            backendUp = false;
-            probeInFlight = true;
-            remainingCooldownMs = 60;
-            nextSyncSignal.Reset();
-            serviceCalls = 0;
-            syncService.ScheduleSync("plug-during-boot-probe");
-            Assert(nextSyncSignal.Wait(TimeSpan.FromSeconds(5)), "InFlight tick ran");
-            nextSyncSignal.Reset();
-            probeInFlight = false;
-            fireProbeFailed?.Invoke();
-            Assert(nextSyncSignal.Wait(TimeSpan.FromSeconds(5)), "failed InFlight probe scheduled post-cooldown retry");
-            AssertEqual(serviceCalls, 2, "post-cooldown retry fired once");
-            probeInFlight = false;
-            fireProbeFailed?.Invoke();
-            System.Threading.Thread.Sleep(100);
-            AssertEqual(serviceCalls, 2, "post-cooldown Started probe failing stops cleanly");
-
-            // 4) DeferredBusy replays immediately when WriteCompleted fires.
-            mode = 2;
-            busyNow = true;
-            nextSyncSignal.Reset();
-            serviceCalls = 0;
-            syncService.ScheduleSync("plug-while-busy");
-            Assert(nextSyncSignal.Wait(TimeSpan.FromSeconds(5)), "initial deferred-busy tick ran");
-            nextSyncSignal.Reset();
-            busyNow = false;
-            fireWriteCompleted?.Invoke(true, CallNoiseReductionWriteStatus.Applied);
-            Assert(nextSyncSignal.Wait(TimeSpan.FromSeconds(5)), "WriteCompleted replayed deferred busy sync");
-
-            // 5) DeferredBusy stops after maxBusyRetries when WriteCompleted never arrives.
-            mode = 3;
-            busyNow = true;
-            nextSyncSignal.Reset();
-            serviceCalls = 0;
-            syncService.ScheduleSync("stuck-busy");
-            Assert(nextSyncSignal.Wait(TimeSpan.FromSeconds(5)), "stuck-busy initial tick ran");
-            System.Threading.Thread.Sleep(150);
-            AssertEqual(serviceCalls, 3, "stuck-busy stops after initial call plus maxBusyRetries (1 + 2)");
-
-            // 6) Cooldown uses reported delay and stops after maxProbeCooldownRetries.
-            mode = 4;
-            backendUp = false;
-            probeInFlight = false;
-            reportedCooldownMs = 60;
-            nextSyncSignal.Reset();
-            serviceCalls = 0;
-            syncService.ScheduleSync("stay-cooldown");
-            Assert(nextSyncSignal.Wait(TimeSpan.FromSeconds(5)), "stay-cooldown initial tick ran");
-            System.Threading.Thread.Sleep(200);
-            AssertEqual(serviceCalls, 2, "stay-cooldown stops after initial call plus maxProbeCooldownRetries (1 + 1)");
-
-            // 7) DeferredReadError retries up to maxReadErrorRetries then stops.
-            mode = 7;
-            nextSyncSignal.Reset();
-            serviceCalls = 0;
-            syncService.ScheduleSync("reg-read-error");
-            Assert(nextSyncSignal.Wait(TimeSpan.FromSeconds(5)), "read-error initial tick ran");
-            System.Threading.Thread.Sleep(160);
-            AssertEqual(serviceCalls, 3, "read-error stops after initial call plus maxReadErrorRetries (1 + 2)");
-
-            // Dispose unsubscribes and is idempotent; late callbacks are no-ops.
-            var callsBeforeDispose = serviceCalls;
-            var staleResolved = fireBackendResolved;
-            var staleFailed = fireProbeFailed;
-            syncService.Dispose();
-            syncService.Dispose();
-            AssertEqual(unsubscribedCount, 2, "Dispose unsubscribes once for successful Start");
-            staleResolved?.Invoke();
-            staleFailed?.Invoke();
-            syncService.ScheduleSync("after-dispose");
-            System.Threading.Thread.Sleep(60);
-            AssertEqual(serviceCalls, callsBeforeDispose, "no sync runs after Dispose");
-        }
-
         // Probe retry, generation guard, and backend priority reconciliation.
         Assert(!CallNoiseReductionController.ShouldAllowBackgroundProbeRetry(0, 20_000, 0),
             "unstarted probe does not retry");
@@ -5265,42 +5064,346 @@ internal static class VerifyMain
         Assert(persisted == true && timerArmed, "the timer can be re-armed after recovery");
     }
 
-    private static void VerifyReleaseReviewFixes()
+    private static void VerifyCallNoiseSyncScheduling()
     {
-        VerifyTouchscreenTileReplacement();
-        VerifyPerformanceRollbackAndElevation();
+        var clock = new ManualTimerProvider();
+        var completed = new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.Completed);
+        Func<CallNoiseSyncOutcome> runSync = () => completed;
+        var calls = 0;
+        var errors = 0;
+        var subscriptions = 0;
+        var unsubscriptions = 0;
+        var failSubscribe = true;
+        var backendAvailable = false;
+        var probeInFlight = false;
+        var writeInFlight = false;
+        Action? backendResolved = null;
+        Action? probeFailed = null;
+        Action<bool, CallNoiseReductionWriteStatus>? writeCompleted = null;
+
+        using var service = new CallNoiseSyncService(
+            _ => { calls++; return runSync(); },
+            () => backendAvailable,
+            () => probeInFlight,
+            () => 60,
+            () => writeInFlight,
+            (_, _) => errors++,
+            (onResolved, onFailed, onCompleted) =>
+            {
+                if (failSubscribe)
+                {
+                    failSubscribe = false;
+                    throw new InvalidOperationException("simulated subscription failure");
+                }
+
+                subscriptions++;
+                backendResolved = onResolved;
+                probeFailed = onFailed;
+                writeCompleted = onCompleted;
+            },
+            (_, _, _) => unsubscriptions++,
+            () => true,
+            debounceMilliseconds: 20,
+            busyRetryMilliseconds: 25,
+            probeCooldownRetryMilliseconds: 25,
+            readErrorRetryMilliseconds: 25,
+            maxBusyRetries: 2,
+            maxProbeCooldownRetries: 1,
+            maxReadErrorRetries: 2,
+            timeProvider: clock);
+
+        void ScheduleAndRun(string reason)
+        {
+            calls = 0;
+            service.ScheduleSync(reason);
+            clock.Advance(19);
+            AssertEqual(calls, 0, "sync cannot run before debounce expires");
+            clock.Advance(1);
+            AssertEqual(calls, 1, "sync runs at the scheduled debounce boundary");
+        }
+
+        service.Start();
+        AssertEqual(subscriptions, 0, "failed start leaves no active subscription");
+        AssertEqual(unsubscriptions, 1, "failed start unsubscribes");
+        service.ScheduleSync("failed-start");
+        clock.Advance(100);
+        AssertEqual(calls, 0, "failed start cannot schedule replay");
+        service.Start();
+        service.Start();
+        AssertEqual(subscriptions, 1, "start can recover and subscribes only once");
+
+        runSync = () => throw new InvalidOperationException("simulated timer failure");
+        ScheduleAndRun("throw-on-tick");
+        AssertEqual(errors, 2, "one subscription error and one timer error were logged");
+        runSync = () => completed;
+        ScheduleAndRun("after-error");
+
+        // Probe launched by this event waits for its own result.
+        runSync = () => backendAvailable ? completed : new(
+            CallNoiseSyncAttemptResult.DeferredNoBackend, CallNoiseProbeScheduleStatus.Started);
+        probeInFlight = true;
+        ScheduleAndRun("starts-probe");
+        clock.Advance(200);
+        AssertEqual(calls, 1, "a running probe does not schedule a blind retry");
+        probeInFlight = false;
+        probeFailed!.Invoke();
+        clock.Advance(200);
+        AssertEqual(calls, 1, "failure of the event's own probe ends replay");
+
+        probeInFlight = true;
+        ScheduleAndRun("starts-successful-probe");
+        backendAvailable = true;
+        probeInFlight = false;
+        backendResolved!.Invoke();
+        clock.Advance(20);
+        AssertEqual(calls, 2, "backend resolution replays once");
+
+        // Failure of an earlier probe allows one retry after its remaining cooldown.
+        backendAvailable = false;
+        probeInFlight = true;
+        runSync = () => new(CallNoiseSyncAttemptResult.DeferredNoBackend,
+            calls == 1 ? CallNoiseProbeScheduleStatus.InFlight : CallNoiseProbeScheduleStatus.Started);
+        ScheduleAndRun("existing-probe");
+        probeInFlight = false;
+        probeFailed!.Invoke();
+        clock.Advance(59);
+        AssertEqual(calls, 1, "an existing probe's retry waits for the remaining cooldown");
+        probeInFlight = true;
+        clock.Advance(1);
+        AssertEqual(calls, 2, "the delayed retry fires at the cooldown boundary");
+        probeInFlight = false;
+        probeFailed!.Invoke();
+        clock.Advance(200);
+        AssertEqual(calls, 2, "failure of the retried probe does not schedule another retry");
+
+        writeInFlight = true;
+        runSync = () => writeInFlight ? new(CallNoiseSyncAttemptResult.DeferredBusy) : completed;
+        ScheduleAndRun("write-in-flight");
+        writeInFlight = false;
+        writeCompleted!.Invoke(true, CallNoiseReductionWriteStatus.Applied);
+        clock.Advance(20);
+        AssertEqual(calls, 2, "write completion replays at the debounce boundary");
+        clock.Advance(200);
+        AssertEqual(calls, 2, "write completion replaces the pending busy retry");
+
+        writeInFlight = true;
+        ScheduleAndRun("stuck-busy");
+        clock.Advance(24);
+        AssertEqual(calls, 1, "busy replay waits for the retry delay");
+        clock.Advance(1);
+        AssertEqual(calls, 2, "first busy retry fires");
+        clock.Advance(25);
+        AssertEqual(calls, 3, "second busy retry fires");
+        clock.Advance(200);
+        AssertEqual(calls, 3, "busy replay stops at its retry limit");
+        writeInFlight = false;
+
+        runSync = () => new(CallNoiseSyncAttemptResult.DeferredNoBackend, CallNoiseProbeScheduleStatus.Cooldown, 60);
+        ScheduleAndRun("stay-cooldown");
+        clock.Advance(59);
+        AssertEqual(calls, 1, "the reported cooldown takes precedence over the default");
+        clock.Advance(1);
+        AssertEqual(calls, 2, "backend cooldown retries once");
+        clock.Advance(200);
+        AssertEqual(calls, 2, "backend cooldown respects its retry limit");
+
+        runSync = () => new(CallNoiseSyncAttemptResult.DeferredReadError);
+        ScheduleAndRun("read-error");
+        clock.Advance(25);
+        AssertEqual(calls, 2, "first read-error retry fires");
+        clock.Advance(25);
+        AssertEqual(calls, 3, "second read-error retry fires");
+        clock.Advance(200);
+        AssertEqual(calls, 3, "read-error replay stops at its retry limit");
+
+        service.ScheduleSync("pending-at-dispose");
+        service.Dispose();
+        service.Dispose();
+        AssertEqual(unsubscriptions, 2, "successful start is unsubscribed exactly once");
+        backendResolved!.Invoke();
+        probeFailed!.Invoke();
+        writeCompleted!.Invoke(true, CallNoiseReductionWriteStatus.Applied);
+        service.ScheduleSync("after-dispose");
+        clock.Advance(200);
+        AssertEqual(calls, 3, "dispose cancels pending replay and drops late callbacks");
     }
 
-    private static void VerifyTouchscreenTileReplacement()
+    private static void VerifyCallNoiseSyncSystemTimer()
     {
-        var generation = 0;
-        var originalWrite = ++generation;
-        Assert(OverviewTileLayout.CanCommitTileResult(originalWrite, generation, true),
-            "a current write may update its original tile");
+        var tick = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var service = new CallNoiseSyncService(
+            reason =>
+            {
+                tick.TrySetResult(reason);
+                return new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.Completed);
+            },
+            () => true, () => false, () => 0, () => false,
+            (message, exception) => tick.TrySetException(new InvalidOperationException(message, exception)),
+            (_, _, _) => { }, (_, _, _) => { }, () => true,
+            debounceMilliseconds: 20,
+            busyRetryMilliseconds: 25,
+            probeCooldownRetryMilliseconds: 25,
+            readErrorRetryMilliseconds: 25,
+            maxBusyRetries: 0,
+            maxProbeCooldownRetries: 0,
+            maxReadErrorRetries: 0);
 
-        // Removal clears the cache and invalidates both pending reads and write completions.
-        ++generation;
-        bool? enabled = null;
-        Assert(!OverviewTileLayout.CanCommitTileResult(originalWrite, generation, false),
-            "an old write cannot update a removed tile");
-        if (OverviewTileLayout.CanCommitTileResult(originalWrite, generation, true))
-            enabled = false;
-        Assert(enabled is null, "a re-added tile cannot toggle from its predecessor's write");
-
-        var freshRead = ++generation;
-        if (OverviewTileLayout.CanCommitTileResult(freshRead, generation, true))
-            enabled = false;
-        AssertEqual(enabled, (bool?)false, "a read started for the new tile can supply its current state");
+        service.Start();
+        service.ScheduleSync("system-timer");
+        AssertEqual(tick.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult(), "system-timer",
+            "the real system timer invokes the production debounce callback");
     }
 
-    private static void VerifyPerformanceRollbackAndElevation()
+    private sealed class ManualTimerProvider : TimeProvider
+    {
+        private TimeSpan _now;
+        private ManualTimer? _timer;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Assert(_timer is null || _timer.IsDisposed, "there is only one active debounce timer");
+            _timer = new ManualTimer(this, callback, state);
+            _timer.Change(dueTime, period);
+            return _timer;
+        }
+
+        internal void Advance(int milliseconds)
+        {
+            var target = _now + TimeSpan.FromMilliseconds(milliseconds);
+            var ticks = 0;
+            while (_timer is { Due: { } due } timer && due <= target)
+            {
+                Assert(++ticks <= 100, "the debounce callback must not loop at the same time");
+                _now = due;
+                timer.Fire();
+            }
+            _now = target;
+        }
+
+        private sealed class ManualTimer(ManualTimerProvider clock, TimerCallback callback, object? state) : ITimer
+        {
+            internal bool IsDisposed { get; private set; }
+            internal TimeSpan? Due { get; private set; }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                if (IsDisposed)
+                    return false;
+
+                AssertEqual(period, Timeout.InfiniteTimeSpan, "debounce uses a one-shot timer");
+                Due = dueTime == Timeout.InfiniteTimeSpan ? null : clock._now + dueTime;
+                return true;
+            }
+
+            internal void Fire()
+            {
+                Due = null;
+                callback(state);
+            }
+
+            public void Dispose()
+            {
+                Due = null;
+                IsDisposed = true;
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
+    private static async Task VerifyTouchscreenTileReplacement()
+    {
+        var originalWrite = new TaskCompletionSource<(HardwareApplyOutcome, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = Task.FromResult<bool?>(true);
+        var writes = new List<bool>();
+        var starts = 0;
+        var tile = new TouchscreenShortcut(() => read, off =>
+        {
+            writes.Add(off);
+            return writes.Count == 1 ? originalWrite.Task : Task.FromResult<(HardwareApplyOutcome, string?)>((HardwareApplyOutcome.Applied, null));
+        });
+        Action beginWrite = () => starts++;
+
+        tile.SetPresent(true);
+        Assert(await tile.RefreshAsync(), "the original tile receives its live reading");
+        var oldToggle = tile.ToggleAsync(beginWrite);
+        Assert(!oldToggle.IsCompleted && writes.SequenceEqual(new[] { true }), "the original tile issued one disable request");
+        tile.SetPresent(false);
+        tile.SetPresent(true);
+        Assert(!await tile.RefreshAsync(), "a re-added tile cannot read during the old write");
+        Assert(await tile.ToggleAsync(beginWrite) is null, "a re-added tile cannot start a write while the old write is running");
+
+        originalWrite.SetResult((HardwareApplyOutcome.Applied, null));
+        Assert(await oldToggle is null, "old completion does not report an applied result to the new tile");
+        Assert(tile.Enabled is null, "old completion does not populate the new tile");
+
+        var pendingRead = new TaskCompletionSource<bool?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        read = pendingRead.Task;
+        var refresh = tile.RefreshAsync();
+        Assert(await tile.ToggleAsync(beginWrite) is null, "clicking before a fresh read issues no second write");
+        AssertEqual(writes.Count, 1, "no extra device command was sent");
+        pendingRead.SetResult(false);
+        Assert(await refresh && tile.Enabled == false, "the new tile receives the fresh disabled state");
+        var applied = await tile.ToggleAsync(beginWrite);
+        Assert(applied is { Outcome: HardwareApplyOutcome.Applied } && tile.Enabled == true,
+            "the replacement tile can toggle once it knows the device state");
+        Assert(writes.SequenceEqual(new[] { true, false }) && starts == 2, "only the original disable and confirmed re-enable were sent");
+
+        var removedRead = new TaskCompletionSource<bool?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        read = removedRead.Task;
+        var obsoleteRefresh = tile.RefreshAsync();
+        tile.SetPresent(false);
+        tile.SetPresent(true);
+        read = Task.FromResult<bool?>(true);
+        Assert(await tile.RefreshAsync(), "the current tile accepts its own reading");
+        removedRead.SetResult(false);
+        Assert(!await obsoleteRefresh && tile.Enabled == true, "a delayed read cannot update a re-added tile");
+    }
+
+    private static void VerifyPowerUnlockCommand()
     {
         var elevated = PrivilegedHardware.ResolveElevationArgument(PrivilegedHardware.PowerUnlockTaskArgument);
         AssertEqual(elevated, PrivilegedHardware.PowerUnlockElevationArgument, "performance fallback uses the hardware-only entry");
-        Assert(elevated != "--set-power-unlock", "automatic fallback cannot select the manual preference command");
         AssertEqual(PrivilegedHardware.ResolveElevationArgument("--apply-battery-mode"), "--set-battery-mode",
             "the fallback convention for other commands is preserved");
 
+        bool? firmwareActive = null;
+        bool? manualPreference = null;
+        var hardwareWrites = 0;
+        var preferenceWrites = 0;
+        var registrations = 0;
+        var operations = new Program.PowerUnlockOperations(
+            enabled => { firmwareActive = enabled; hardwareWrites++; },
+            enabled => { manualPreference = enabled; preferenceWrites++; },
+            () => registrations++);
+
+        AssertEqual(Program.RunCommand([elevated, "true"], operations), 0, "automatic elevation succeeds");
+        Assert(firmwareActive == true && manualPreference is null && hardwareWrites == 1
+            && preferenceWrites == 0 && registrations == 1, "elevation applies hardware and registers without creating a preference");
+
+        AssertEqual(Program.RunCommand(["--set-power-unlock", "false"], operations), 0, "the explicit CLI command succeeds");
+        Assert(firmwareActive == false && manualPreference == false && preferenceWrites == 1 && registrations == 2,
+            "the manual command stores its preference and registers");
+
+        AssertEqual(Program.RunCommand([elevated, "true"], operations), 0, "elevation succeeds with an existing manual preference");
+        Assert(firmwareActive == true && manualPreference == false && preferenceWrites == 1 && registrations == 3,
+            "elevation does not overwrite the existing manual preference");
+
+        manualPreference = true; // Simulate a preference loaded from another process.
+        AssertEqual(Program.RunCommand([PrivilegedHardware.PowerUnlockTaskArgument, "false"], operations), 0, "the task command succeeds");
+        Assert(firmwareActive == false && manualPreference == true && preferenceWrites == 1 && registrations == 3,
+            "the task changes hardware without persisting a preference or registering again");
+        AssertEqual(Program.RunCommand([elevated, "invalid"], operations), 2, "invalid elevated values retain the argument error code");
+        Assert(hardwareWrites == 4 && preferenceWrites == 1 && registrations == 4,
+            "invalid input does not write hardware or preferences and still attempts registration");
+    }
+
+    private static void VerifyPerformanceRollback()
+    {
         var active = true;
         WindowsPowerMode? snapshot = WindowsPowerMode.BestPowerEfficiency;
         var readbacks = 0;
@@ -5415,5 +5518,12 @@ internal static class VerifyMain
     }
 }
 finally {
-    Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+    if ($tempDirCreated -and (Test-Path -LiteralPath $tempDir)) {
+        $resolvedDir = (Resolve-Path -LiteralPath $tempDir).Path
+        $tempItem = Get-Item -LiteralPath $resolvedDir
+        if ($resolvedDir -ne $tempDir -or !$tempItem.PSIsContainer -or ($tempItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected verification directory: $resolvedDir"
+        }
+        Remove-Item -LiteralPath $resolvedDir -Recurse -Force
+    }
 }

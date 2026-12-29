@@ -6,10 +6,21 @@ internal static class AppLog
     private static readonly object SyncRoot = new();
     private static bool _directoryCreated;
 
-    internal static string FilePath { get; } = Path.Combine(
+    private const string FileName = "HonorMagicBookHelper.log";
+
+    internal static string FilePath { get; private set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "HonorMagicBookHelper",
-        "HonorMagicBookHelper.log");
+        FileName);
+
+    internal static void UseDirectory(string directory)
+    {
+        lock (SyncRoot)
+        {
+            FilePath = Path.Combine(directory, FileName);
+            _directoryCreated = false;
+        }
+    }
 
     internal static void Info(string message) => Write("INFO", message, null);
 

@@ -154,8 +154,9 @@ internal sealed class OverviewPage : ControlPanelPage
     private WindowsPowerMode? _windowsPowerMode;
 
     // Async state caches: written and read only on the UI thread.
-    private bool? _touchscreenEnabledCache;
-    private int _touchscreenQueryGen;
+    private readonly TouchscreenShortcut _touchscreen = new(
+        () => Task.Run(TouchscreenController.IsEnabled),
+        TouchpadApplyService.ApplyTouchscreenOffAsync);
     private DateTime _lastTouchscreenQueryUtc = DateTime.MinValue;
 
     private bool? _micMutedCache;
@@ -939,12 +940,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         LayoutTileGrid();
 
-        if (previousVisible.Contains(OverviewTileKind.Touchscreen)
-            && !_visibleTileViews.ContainsKey(OverviewTileKind.Touchscreen))
-        {
-            _touchscreenEnabledCache = null;
-            ++_touchscreenQueryGen;
-        }
+        _touchscreen.SetPresent(_visibleTileViews.ContainsKey(OverviewTileKind.Touchscreen));
         if (previousVisible.Contains(OverviewTileKind.MicMute)
             && !_visibleTileViews.ContainsKey(OverviewTileKind.MicMute))
         {
@@ -1839,7 +1835,7 @@ internal sealed class OverviewPage : ControlPanelPage
             }
             case OverviewTileKind.Touchscreen:
             {
-                var touch = _touchscreenEnabledCache;
+                var touch = _touchscreen.Enabled;
                 view.Value.Text = touch is { } v ? OnOffText(v) : "—";
                 view.Sub.Text = L.T("Сенсорный экран", "Touchscreen", "触摸屏");
                 ShowSwitchIndicator(view, touch);
@@ -3006,27 +3002,31 @@ internal sealed class OverviewPage : ControlPanelPage
         if (_busyTiles.Contains(kind))
             return;
 
-        var current = _touchscreenEnabledCache;
-        if (current is not { } on)
-        {
-            ShowUnavailableTileStatus(kind);
-            _ = RunCacheRefreshSafeAsync(RefreshTouchscreenCacheAsync, false);
-            return;
-        }
-
-        var writeGen = ++_touchscreenQueryGen;
-        _busyTiles.Add(kind);
-        BeginTileBusy(kind);
+        var started = false;
         try
         {
-            var off = on;
-            var (outcome, error) = await TouchpadApplyService.ApplyTouchscreenOffAsync(off);
-            if (IsDisposed || !OverviewTileLayout.CanCommitTileResult(
-                writeGen, _touchscreenQueryGen, _visibleTileViews.ContainsKey(kind)))
+            var result = await _touchscreen.ToggleAsync(() =>
+            {
+                started = true;
+                _busyTiles.Add(kind);
+                BeginTileBusy(kind);
+            });
+            if (IsDisposed)
                 return;
+
+            if (result is not { } completed)
+            {
+                if (!started)
+                {
+                    ShowUnavailableTileStatus(kind);
+                    _ = RunCacheRefreshSafeAsync(RefreshTouchscreenCacheAsync, false);
+                }
+                return;
+            }
+
+            var (outcome, error) = completed;
             if (outcome == HardwareApplyOutcome.Applied)
             {
-                _touchscreenEnabledCache = !off;
                 RefreshVisibleTileValuesOnly(kind);
                 ShowTileApplied(kind);
             }
@@ -3037,12 +3037,15 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            FinishTileBusy(kind);
-            if (!IsDisposed)
+            if (started)
             {
-                await RunCacheRefreshSafeAsync(RefreshTouchscreenCacheAsync, true);
+                FinishTileBusy(kind);
                 if (!IsDisposed)
-                    RefreshState();
+                {
+                    await RunCacheRefreshSafeAsync(RefreshTouchscreenCacheAsync, true);
+                    if (!IsDisposed)
+                        RefreshState();
+                }
             }
         }
     }
@@ -3382,23 +3385,8 @@ internal sealed class OverviewPage : ControlPanelPage
         if (!force && now - _lastTouchscreenQueryUtc < AsyncTileQueryMinInterval)
             return;
         _lastTouchscreenQueryUtc = now;
-        var gen = ++_touchscreenQueryGen;
-        bool? read;
-        try
-        {
-            read = await Task.Run(() => TouchscreenController.IsEnabled());
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error("Overview touchscreen state query failed", ex);
-            read = null;
-        }
-        if (IsDisposed || _busyTiles.Contains(kind)
-            || !OverviewTileLayout.CanCommitTileResult(gen, _touchscreenQueryGen, _visibleTileViews.ContainsKey(kind)))
-            return;
-        // Clear stale state on null or exception so a failed query never authorizes a device write.
-        _touchscreenEnabledCache = read;
-        RefreshVisibleTileValuesOnly(kind);
+        if (await _touchscreen.RefreshAsync() && !IsDisposed && !_busyTiles.Contains(kind))
+            RefreshVisibleTileValuesOnly(kind);
     }
 
     private void ToggleWindowsThemeTile()
@@ -4807,6 +4795,7 @@ internal sealed class OverviewPage : ControlPanelPage
     {
         if (disposing)
         {
+            _touchscreen.SetPresent(false);
             CancelTileDrag();
             Owner.Resize -= OnOwnerResize;
             Owner.VisibleChanged -= OnOwnerVisibleChanged;

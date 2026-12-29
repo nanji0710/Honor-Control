@@ -5,6 +5,12 @@ namespace HonorMagicBookHelper;
 internal static class Program
 {
     internal const string ActivateEventName = "HonorMagicBookHelper.ActivatePanel";
+    internal sealed record PowerUnlockOperations(Action<bool> Apply, Action<bool> SaveManualMode, Action Register);
+
+    private static readonly PowerUnlockOperations DefaultPowerUnlockOperations = new(
+        enabled => new PowerUnlockController().SetEnabled(enabled),
+        SaveManualPowerUnlock,
+        PrivilegedHardware.EnsureRegistered);
 
     /// <summary>
     /// Applies a single hardware setting. Returns false if the argument
@@ -46,14 +52,22 @@ internal static class Program
         if (args.Length == 0)
             return RunTray();
 
+        return RunCommand(args);
+    }
+
+    internal static int RunCommand(string[] args, PowerUnlockOperations? powerUnlock = null)
+    {
+        var power = powerUnlock ?? DefaultPowerUnlockOperations;
         var value = args.Length > 1 ? args[1] : null;
         return args[0] switch
         {
             "--set-battery-mode" => Interactive(AlsoRegister(SetBatteryMode), value),
             "--set-battery-thresholds" => Interactive(AlsoRegister(SetBatteryThresholds), value),
-            "--set-power-unlock" => Interactive(AlsoRegister(SetPowerUnlock), value),
+            "--set-power-unlock" => Interactive(AlsoRegister(
+                setting => ApplyPowerUnlock(setting, power, saveManualMode: true), power.Register), value),
             // Automatic switches and validated UI applies persist preferences in the caller.
-            PrivilegedHardware.PowerUnlockElevationArgument => Interactive(AlsoRegister(ApplyPowerUnlock), value),
+            PrivilegedHardware.PowerUnlockElevationArgument => Interactive(AlsoRegister(
+                setting => ApplyPowerUnlock(setting, power), power.Register), value),
             "--set-keyboard-backlight" => Interactive(AlsoRegister(SetKeyboardBacklight), value),
             "--set-keyboard-backlight-timeout" => Interactive(AlsoRegister(SetKeyboardBacklightTimeout), value),
             "--set-fn-lock" => Interactive(AlsoRegister(SetFnLock), value),
@@ -78,7 +92,7 @@ internal static class Program
             // did not answer, so this elevated instance changes the service itself. The
             // card has already asked the person before the command was sent.
             "--enable-diagnostic-policy" => Interactive(AlsoRegister(EnableDiagnosticPolicy), value),
-            PrivilegedHardware.PowerUnlockTaskArgument => Silent(ApplyPowerUnlock, value),
+            PrivilegedHardware.PowerUnlockTaskArgument => Silent(setting => ApplyPowerUnlock(setting, power), value),
             "--apply-keyboard-backlight" => Silent(ApplyKeyboardBacklight, value),
             "--apply-keyboard-backlight-timeout" => Silent(ApplyKeyboardBacklightTimeout, value),
             "--apply-fn-lock" => Silent(ApplyFnLock, value),
@@ -346,7 +360,7 @@ internal static class Program
     /// Adds background task registration to the action: since the process has been
     /// raised with administrator rights, next time it can do without UAC.
     /// </summary>
-    private static HardwareAction AlsoRegister(HardwareAction action) => value =>
+    private static HardwareAction AlsoRegister(HardwareAction action, Action? register = null) => value =>
     {
         try
         {
@@ -360,7 +374,7 @@ internal static class Program
             // cost every later attempt another prompt.
             try
             {
-                PrivilegedHardware.EnsureRegistered();
+                (register ?? PrivilegedHardware.EnsureRegistered)();
             }
             catch (Exception exception)
             {
@@ -470,25 +484,21 @@ internal static class Program
         return true;
     }
 
-    private static bool SetPowerUnlock(string? value)
+    private static bool ApplyPowerUnlock(string? value, PowerUnlockOperations power, bool saveManualMode = false)
     {
         if (!bool.TryParse(value, out var enabled))
             return false;
 
-        new PowerUnlockController().SetEnabled(enabled);
-        // RS-F2: direct CLI invocations persist user preference; --apply-* stays hardware-only.
-        HardwareSettings.PerformanceModeActive = enabled;
-        HardwareSettings.PreferredPerformanceMode = enabled;
+        power.Apply(enabled);
+        if (saveManualMode)
+            power.SaveManualMode(enabled);
         return true;
     }
 
-    private static bool ApplyPowerUnlock(string? value)
+    private static void SaveManualPowerUnlock(bool enabled)
     {
-        if (!bool.TryParse(value, out var enabled))
-            return false;
-
-        new PowerUnlockController().SetEnabled(enabled);
-        return true;
+        HardwareSettings.PerformanceModeActive = enabled;
+        HardwareSettings.PreferredPerformanceMode = enabled;
     }
 
     private static bool SetKeyboardBacklight(string? value)
