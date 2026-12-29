@@ -724,17 +724,38 @@ internal sealed class DriverManagerForm : Form
             if (count > 0)
             {
                 SetUpdatesStatus(
-                    fullyChecked
-                        ? L.T($"Новых обновлений: {count}", $"New updates: {count}", $"有 {count} 项更新")
-                        : L.T($"Новых обновлений: {count}, часть серверов не ответила", $"New updates: {count}, some servers did not respond", $"有 {count} 项更新，部分服务器未响应"),
+                    uiStatus switch
+                    {
+                        DriverCheckUiStatus.FullyChecked => L.T($"Новых обновлений: {count}", $"New updates: {count}", $"有 {count} 项更新"),
+                        DriverCheckUiStatus.PartialCatalogUnmatched => L.T(
+                            $"Новых обновлений: {count}, модель не найдена в каталоге",
+                            $"New updates: {count}, model not matched in catalog",
+                            $"有 {count} 项更新，目录未匹配当前机型"),
+                        DriverCheckUiStatus.PartialCatalogAmbiguous => L.T(
+                            $"Новых обновлений: {count}, в каталоге найдено несколько моделей",
+                            $"New updates: {count}, multiple matching models in catalog",
+                            $"有 {count} 项更新，目录存在多个候选配置"),
+                        _ => L.T($"Новых обновлений: {count}, часть серверов не ответила", $"New updates: {count}, some servers did not respond", $"有 {count} 项更新，部分服务器未响应")
+                    },
                     _turbo, isIdle: true);
             }
             else if (!fullyChecked)
             {
                 SetUpdatesStatus(
-                    L.T("Часть серверов не ответила, попробуйте позже",
-                        "Some servers did not respond, try again later",
-                        "部分服务器未响应，请稍后重试"),
+                    uiStatus switch
+                    {
+                        DriverCheckUiStatus.PartialCatalogUnmatched => L.T(
+                            "Модель не найдена в каталоге HONOR",
+                            "This model was not matched in the HONOR catalog",
+                            "暂未在荣耀目录中匹配到当前机型"),
+                        DriverCheckUiStatus.PartialCatalogAmbiguous => L.T(
+                            "Найдено несколько похожих моделей в каталоге HONOR, подбор пропущен",
+                            "Multiple matching models found in the HONOR catalog, match skipped",
+                            "荣耀目录存在多个候选配置，已跳过自动匹配"),
+                        _ => L.T("Часть серверов не ответила, попробуйте позже",
+                            "Some servers did not respond, try again later",
+                            "部分服务器未响应，请稍后重试")
+                    },
                     _turbo, isIdle: true);
             }
             else

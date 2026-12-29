@@ -68,6 +68,8 @@ internal enum DriverCheckUiStatus
     PartiallyChecked,
     ModelNotMatched,
     ModelAmbiguous,
+    PartialCatalogUnmatched,
+    PartialCatalogAmbiguous,
     ServerNoResponse
 }
 
@@ -126,9 +128,11 @@ internal sealed partial class DriverUpdateService
         CancellationToken cancellationToken = default)
     {
         var requestComponents = AddMissingCatalogComponents(installedComponents);
-        // Keep synthetic support-only IDs (>= 100, e.g. split AMD chipset packages) local to
-        // support catalog matching so they are never sent to the update-platform API.
-        var serverRequestComponents = requestComponents.Where(component => component.Id is > 0 and < 100).ToList();
+        // Keep synthetic support-only IDs (>= 100, e.g. split AMD chipset packages) out of the
+        // update-platform API, while still passing every positive component ID (including >= 100)
+        // to support catalog matching and coverage checks so installed versions are compared properly.
+        var supportRequestComponents = requestComponents.Where(component => component.Id > 0).ToList();
+        var serverRequestComponents = supportRequestComponents.Where(component => component.Id < 100).ToList();
 
         var machine = ReadMachineIdentity();
         var dashboard = string.Join(';', serverRequestComponents.Select(component => $"{component.Name}:{component.CurrentVersion}")) + ";";
@@ -164,7 +168,7 @@ internal sealed partial class DriverUpdateService
 
         var platformTask = CheckAndFilterPlatformAsync(request, serverRequestComponents, cancellationToken);
         using var supportSiteCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var supportSiteTask = CheckSupportSiteAsync(machine, serverRequestComponents, supportSiteCts.Token);
+        var supportSiteTask = CheckSupportSiteAsync(machine, supportRequestComponents, supportSiteCts.Token);
 
         IReadOnlyList<DriverUpdate> apiUpdates;
         IReadOnlyDictionary<int, string> apiVersions;
@@ -199,7 +203,7 @@ internal sealed partial class DriverUpdateService
         // therefore skipped only when the platform covered every component that was asked
         // about - otherwise the BIOS card and a dozen rows would lose their version.
         var platformCoveredIds = availableApiUpdates.Select(update => update.Component.Id).ToHashSet();
-        var platformCoversRequest = serverRequestComponents.All(component => platformCoveredIds.Contains(component.Id));
+        var platformCoversRequest = supportRequestComponents.All(component => platformCoveredIds.Contains(component.Id));
 
         IReadOnlyList<DriverComponent> siteComponents;
         IReadOnlyList<DriverUpdate> siteUpdates;
@@ -273,15 +277,23 @@ internal sealed partial class DriverUpdateService
 
     internal static DriverCheckUiStatus ClassifyUiStatus(DriverCheckResult result, bool allAnswered)
     {
-        if (result.Updates.Count == 0 && !result.IsComplete && !result.PlatformSucceeded)
+        if (result.Updates.Count == 0 && !result.IsComplete && result.PlatformStatus != DriverPlatformStatus.Failed)
         {
-            if (result.SupportStatus == DriverSupportStatus.AmbiguousMatch
-                && result.PlatformStatus != DriverPlatformStatus.Failed)
+            if (result.SupportStatus == DriverSupportStatus.AmbiguousMatch)
                 return DriverCheckUiStatus.ModelAmbiguous;
-            if (result.PlatformStatus == DriverPlatformStatus.Rejected
-                && result.SupportStatus == DriverSupportStatus.NoCatalogMatch)
+            if (result.SupportStatus == DriverSupportStatus.NoCatalogMatch)
                 return DriverCheckUiStatus.ModelNotMatched;
+        }
+
+        if (result.Updates.Count == 0 && !result.IsComplete && !result.PlatformSucceeded)
             return DriverCheckUiStatus.ServerNoResponse;
+
+        if (!result.IsComplete && result.PlatformSucceeded && result.Updates.Count > 0)
+        {
+            if (result.SupportStatus == DriverSupportStatus.AmbiguousMatch)
+                return DriverCheckUiStatus.PartialCatalogAmbiguous;
+            if (result.SupportStatus == DriverSupportStatus.NoCatalogMatch)
+                return DriverCheckUiStatus.PartialCatalogUnmatched;
         }
 
         return result.IsComplete && result.PlatformSucceeded && allAnswered
@@ -297,19 +309,47 @@ internal sealed partial class DriverUpdateService
                 : DriverSupportStatus.NoCatalogMatch;
 
     internal static DriverUpdate SelectPreferredUpdate(IEnumerable<DriverUpdate> candidates)
-        => candidates
+    {
+        var list = candidates.ToList();
+        var isCamera = list.Count > 0 && list[0].Component.Id == CameraComponentId;
+        Dictionary<(int Major, int Minor), DateTime>? cameraBranchDates = null;
+        if (isCamera)
+        {
+            // Compare different camera Major.Minor branches by each branch's newest release
+            // date so an older 2023 1.5.x branch cannot shadow a newer 2026 1.0.x branch when
+            // the installed branch is unknown, while still letting VersionParts win over a
+            // re-stamped ReleaseDate within the same branch.
+            cameraBranchDates = new Dictionary<(int Major, int Minor), DateTime>();
+            foreach (var update in list)
+            {
+                var key = CameraBranchKey(update.Version);
+                var date = ParseReleaseDateKey(update.ReleaseDate);
+                if (!cameraBranchDates.TryGetValue(key, out var existing) || date > existing)
+                    cameraBranchDates[key] = date;
+            }
+        }
+
+        return list
             .OrderByDescending(update =>
                 IsComparableVersion(update.Version, update.Component.CurrentVersion))
             .ThenByDescending(update =>
-                update.Component.Id == CameraComponentId
-                && MatchesMajorMinor(update.Version, update.Component.CurrentVersion))
+                isCamera && MatchesMajorMinor(update.Version, update.Component.CurrentVersion))
             .ThenByDescending(update =>
-                update.Component.Id == CameraComponentId
-                    ? ParseReleaseDateKey(update.ReleaseDate)
+                cameraBranchDates is not null
+                    ? cameraBranchDates.GetValueOrDefault(CameraBranchKey(update.Version), DateTime.MinValue)
                     : DateTime.MinValue)
             .ThenByDescending(update => VersionParts(update.Version), VersionPartComparer.Instance)
             .ThenByDescending(update => ParseReleaseDateKey(update.ReleaseDate))
             .First();
+    }
+
+    private static (int Major, int Minor) CameraBranchKey(string version)
+    {
+        if (string.IsNullOrWhiteSpace(version) || IsDateCode(version))
+            return (-1, -1);
+        var parts = VersionParts(version);
+        return parts.Length >= 2 ? (parts[0], parts[1]) : (-1, -1);
+    }
 
     private static bool MatchesMajorMinor(string left, string right)
     {
@@ -1343,7 +1383,7 @@ internal sealed partial class DriverUpdateService
                 if (resolutionAmbiguous)
                 {
                     hadAmbiguous = true;
-                    break;
+                    continue;
                 }
                 if (offerings.Count == 0)
                     continue;
@@ -1353,7 +1393,7 @@ internal sealed partial class DriverUpdateService
                 if (result.Ambiguous)
                 {
                     hadAmbiguous = true;
-                    break;
+                    continue;
                 }
                 if (result.Updates.Count > 0)
                 {
@@ -1483,9 +1523,14 @@ internal sealed partial class DriverUpdateService
             .Select(item => item.Product.OfferingCode)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        if (bestScore < 130 && bestOfferings.Count > 1
-            && ProcessorIdentityTokens(machine.ProcessorName).Count > 0)
-            return ([], true);
+        if (bestScore < 130 && bestOfferings.Count > 1)
+        {
+            var templateMatch = MatchTemplateOfferings(products, machine);
+            if (templateMatch.Offerings.Count > 0 || templateMatch.Ambiguous)
+                return templateMatch;
+            if (ProcessorIdentityTokens(machine.ProcessorName).Count > 0)
+                return ([], true);
+        }
         return (bestOfferings, false);
     }
 
@@ -1512,10 +1557,11 @@ internal sealed partial class DriverUpdateService
             return ([], false);
 
         var cpuTokens = ProcessorIdentityTokens(machine.ProcessorName);
-        var candidates = new List<(SupportProduct Product, int Score)>();
+        var candidates = new List<(SupportProduct Product, int Score, HashSet<string> ConcreteCodes)>();
         foreach (var product in products)
         {
-            if (!prefixes.Any(prefix => MatchesTemplateModelCode(product.Description, prefix.Family, prefix.Series)))
+            var concreteCodes = ExtractTemplateModelCodes(product.Description, prefixes);
+            if (concreteCodes.Count == 0)
                 continue;
 
             var productTiers = ExtractProcessorTiers(product.Description);
@@ -1532,18 +1578,30 @@ internal sealed partial class DriverUpdateService
             if (machine.MemoryGb > 0
                 && Regex.IsMatch(product.Description, $@"\b{machine.MemoryGb}\s*GB\b", RegexOptions.IgnoreCase))
                 score += 5;
-            candidates.Add((product, score));
+            candidates.Add((product, score, concreteCodes));
         }
 
         if (candidates.Count == 0)
             return ([], false);
 
         var bestScore = candidates.Max(item => item.Score);
-        var bestOfferings = candidates
-            .Where(item => item.Score == bestScore)
+        var topCandidates = candidates.Where(item => item.Score == bestScore).ToList();
+        var bestOfferings = topCandidates
             .Select(item => item.Product.OfferingCode)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+        if (bestScore < 130 && bestOfferings.Count > 1)
+        {
+            // Different concrete board codes (e.g. BRN-H56 vs BRN-H58) tied without an exact CPU
+            // token match are ambiguous upfront; identical board codes (e.g. 512GB vs 1TB) continue
+            // to HasConflictingTiedOfferings, which requires identical BIOS and driver versions.
+            var concreteModels = topCandidates
+                .SelectMany(item => item.ConcreteCodes)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (concreteModels.Count > 1)
+                return ([], true);
+        }
         return (bestOfferings, false);
     }
 
@@ -1563,6 +1621,23 @@ internal sealed partial class DriverUpdateService
                 description,
                 $@"(?<![A-Za-z0-9]){Regex.Escape(family)}-?{Regex.Escape(series)}\d{{2,3}}(?![A-Za-z0-9])",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static HashSet<string> ExtractTemplateModelCodes(
+        string description,
+        IReadOnlyList<(string Family, string Series)> prefixes)
+    {
+        var codes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(description))
+            return codes;
+
+        foreach (var prefix in prefixes)
+        {
+            var pattern = $@"(?<![A-Za-z0-9])({Regex.Escape(prefix.Family)})-?({Regex.Escape(prefix.Series)}\d{{2,3}})(?![A-Za-z0-9])";
+            foreach (Match match in Regex.Matches(description, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                codes.Add($"{match.Groups[1].Value.ToUpperInvariant()}-{match.Groups[2].Value.ToUpperInvariant()}");
+        }
+        return codes;
+    }
 
     internal static HashSet<string> ExtractProcessorTiers(string? text)
     {
@@ -1719,32 +1794,9 @@ internal sealed partial class DriverUpdateService
                 }
             });
 
-            var offeringDiscovered = new List<DriverComponent>();
-            var offeringUpdates = new List<DriverUpdate>();
-            var offeringVersions = new Dictionary<int, string>();
-            foreach (var package in (await Task.WhenAll(packageTasks)).SelectMany(items => items))
-            {
-                var id = SupportComponentId(package.Title, package.CategoryId);
-                DriverComponent component;
-                if (id > 0 && byId.TryGetValue(id, out var installed))
-                    component = installed;
-                else
-                {
-                    if (id <= 0)
-                        id = StableSupportComponentId(package.CategoryId + "|" + package.Title);
-                    var catalogItem = ComponentCatalog.FirstOrDefault(entry => entry.Id == id);
-                    component = new DriverComponent(id, catalogItem?.Name ?? package.Title,
-                        catalogItem?.DisplayName ?? package.CategoryName, "0", string.Empty,
-                        NormalizeSupportTitle(package.Title, package.Version), catalogItem?.AppName);
-                    offeringDiscovered.Add(component);
-                }
-                if (!offeringVersions.TryGetValue(id, out var known) || CompareVersions(package.Version, known) > 0)
-                    offeringVersions[id] = package.Version;
-                offeringUpdates.Add(new DriverUpdate(component, package.Version, string.Empty, package.Url, 0, null,
-                    NormalizeReleaseDate(package.UpdateTime),
-                    IsNewerVersion(package.Version, component.CurrentVersion),
-                    NormalizeSupportTitle(package.Title, package.Version)));
-            }
+            var packages = (await Task.WhenAll(packageTasks)).SelectMany(items => items).ToList();
+            var (offeringDiscovered, offeringUpdates, offeringVersions) =
+                MapSupportPackages(packages, byId);
             perOffering.Add((offeringCode, offeringDiscovered, offeringUpdates, offeringVersions));
         }
 
@@ -1769,10 +1821,46 @@ internal sealed partial class DriverUpdateService
             offeringCodesCount > 0 && Volatile.Read(ref incomplete) == 1);
     }
 
+    internal static (
+        List<DriverComponent> Discovered,
+        List<DriverUpdate> Updates,
+        Dictionary<int, string> Versions) MapSupportPackages(
+        IReadOnlyList<SupportPackage> packages,
+        IReadOnlyDictionary<int, DriverComponent> installedById)
+    {
+        var discovered = new List<DriverComponent>();
+        var updates = new List<DriverUpdate>();
+        var versions = new Dictionary<int, string>();
+        foreach (var package in packages)
+        {
+            var id = SupportComponentId(package.Title, package.CategoryId);
+            DriverComponent component;
+            if (id > 0 && installedById.TryGetValue(id, out var installed))
+                component = installed;
+            else
+            {
+                if (id <= 0)
+                    id = StableSupportComponentId(package.CategoryId + "|" + package.Title);
+                var catalogItem = ComponentCatalog.FirstOrDefault(entry => entry.Id == id);
+                component = new DriverComponent(id, catalogItem?.Name ?? package.Title,
+                    catalogItem?.DisplayName ?? package.CategoryName, "0", string.Empty,
+                    NormalizeSupportTitle(package.Title, package.Version), catalogItem?.AppName);
+                discovered.Add(component);
+            }
+            if (!versions.TryGetValue(id, out var known) || CompareVersions(package.Version, known) > 0)
+                versions[id] = package.Version;
+            updates.Add(new DriverUpdate(component, package.Version, string.Empty, package.Url, 0, null,
+                NormalizeReleaseDate(package.UpdateTime),
+                IsNewerVersion(package.Version, component.CurrentVersion),
+                NormalizeSupportTitle(package.Title, package.Version)));
+        }
+        return (discovered, updates, versions);
+    }
+
     /// <summary>
     /// Tied top-score support offerings are safe to merge only when they represent identical
     /// motherboards (e.g., RAM/SSD/colour SKUs sharing one BIOS and driver set). If tied
-    /// offerings disagree on BIOS (id 23) or on multiple shared core components, merging and
+    /// offerings disagree on BIOS (id 23) or any shared driver component, merging and
     /// picking the highest version could offer a sibling board's firmware or driver.
     /// </summary>
     internal static bool HasConflictingTiedOfferings(
@@ -1805,7 +1893,7 @@ internal sealed partial class DriverUpdateService
             }
         }
 
-        return conflictedComponents.Count > 1;
+        return conflictedComponents.Count > 0;
     }
 
     private static async Task<JsonDocument> GetSupportJsonAsync(
@@ -1860,7 +1948,10 @@ internal sealed partial class DriverUpdateService
     internal static int SupportComponentId(string title, string category)
     {
         if (category == "630") return 0;
-        if (title.Contains("HonorCamera", StringComparison.OrdinalIgnoreCase)) return HonorCameraComponentId;
+        if (title.Contains("HonorCamera", StringComparison.OrdinalIgnoreCase)
+            || title.Contains("Honor Camera", StringComparison.OrdinalIgnoreCase)
+            || title.Contains("ASvid", StringComparison.OrdinalIgnoreCase))
+            return HonorCameraComponentId;
         if (title.Contains("Camera", StringComparison.OrdinalIgnoreCase)) return CameraComponentId;
         if (title.Contains("ISST", StringComparison.OrdinalIgnoreCase)) return 65;
         if (title.Contains("IntelME", StringComparison.OrdinalIgnoreCase)) return 2;
@@ -2239,7 +2330,7 @@ internal sealed partial class DriverUpdateService
         bool MinimalParameters = false);
     internal sealed record SupportProduct(string OfferingCode, string Description);
     private sealed record SupportCategory(string Id, string Name);
-    private sealed record SupportPackage(
+    internal sealed record SupportPackage(
         string Title,
         string Version,
         string Url,
