@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 
 $root = $PSScriptRoot
 $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
@@ -123,6 +123,7 @@ internal static class VerifyMain
         Run("Overview.TouchscreenShortcut", () => VerifyTouchscreenTileReplacement().GetAwaiter().GetResult());
         Run("Performance.PowerUnlockCommand", VerifyPowerUnlockCommand);
         Run("Performance.Rollback", VerifyPerformanceRollback);
+        Run("DriverUpdateService.BrnH56CatalogAndOutcomes", VerifyBrnH56CatalogAndOutcomes);
     }
 
     private static void Run(string name, Action body)
@@ -5505,6 +5506,229 @@ internal static class VerifyMain
             OverviewPage.ComputeTileAnimDelayMilliseconds(false, false, 1000, new long[] { 900, 1000, long.MaxValue }, 1000),
             0,
             "past and sentinel expiries do not keep the timer alive");
+    }
+
+    private static void VerifyBrnH56CatalogAndOutcomes()
+    {
+        // Stage 1: platform business rejection vs transport failure vs catalog outcomes.
+        using (var rejectedDoc = System.Text.Json.JsonDocument.Parse("""{"status":"1"}"""))
+        {
+            Assert(!DriverUpdateService.TryParsePlatformResponse(
+                    rejectedDoc.RootElement, out _, out var reason, out var businessRejection),
+                "status=1 fails platform parse");
+            Assert(businessRejection, "status=1 is classified as a business rejection");
+            Assert(reason.Contains("1", StringComparison.Ordinal), "rejection reason preserves status code");
+        }
+        using (var malformedDoc = System.Text.Json.JsonDocument.Parse("""{"status":1}"""))
+        {
+            Assert(!DriverUpdateService.TryParsePlatformResponse(
+                    malformedDoc.RootElement, out _, out _, out var businessRejection),
+                "non-string status fails platform parse");
+            Assert(!businessRejection, "malformed status is not classified as a clean business rejection");
+        }
+
+        AssertEqual(DriverUpdateService.ClassifySupportOutcome(hadFailure: false, hadAmbiguous: false),
+            DriverSupportStatus.NoCatalogMatch, "clean empty catalog reports NoCatalogMatch");
+        AssertEqual(DriverUpdateService.ClassifySupportOutcome(hadFailure: true, hadAmbiguous: false),
+            DriverSupportStatus.Failed, "transport error reports Failed");
+        AssertEqual(DriverUpdateService.ClassifySupportOutcome(hadFailure: false, hadAmbiguous: true),
+            DriverSupportStatus.AmbiguousMatch, "ambiguity reports AmbiguousMatch");
+        AssertEqual(DriverUpdateService.ClassifySupportOutcome(hadFailure: true, hadAmbiguous: true),
+            DriverSupportStatus.AmbiguousMatch, "ambiguity wins over partial failure");
+
+        var emptyComponents = Array.Empty<DriverComponent>();
+        var emptyUpdates = Array.Empty<DriverUpdate>();
+        var emptyVersions = new Dictionary<int, string>();
+        AssertEqual(DriverUpdateService.ClassifyUiStatus(
+                new DriverCheckResult(emptyComponents, emptyUpdates, emptyVersions,
+                    IsComplete: false, PlatformSucceeded: false,
+                    PlatformStatus: DriverPlatformStatus.Rejected,
+                    SupportStatus: DriverSupportStatus.NoCatalogMatch),
+                allAnswered: false),
+            DriverCheckUiStatus.ModelNotMatched, "rejected + NoCatalogMatch shows ModelNotMatched");
+        AssertEqual(DriverUpdateService.ClassifyUiStatus(
+                new DriverCheckResult(emptyComponents, emptyUpdates, emptyVersions,
+                    IsComplete: false, PlatformSucceeded: false,
+                    PlatformStatus: DriverPlatformStatus.Rejected,
+                    SupportStatus: DriverSupportStatus.Failed),
+                allAnswered: false),
+            DriverCheckUiStatus.ServerNoResponse, "rejected + support timeout stays ServerNoResponse");
+        AssertEqual(DriverUpdateService.ClassifyUiStatus(
+                new DriverCheckResult(emptyComponents, emptyUpdates, emptyVersions,
+                    IsComplete: false, PlatformSucceeded: false,
+                    PlatformStatus: DriverPlatformStatus.Failed,
+                    SupportStatus: DriverSupportStatus.NoCatalogMatch),
+                allAnswered: false),
+            DriverCheckUiStatus.ServerNoResponse, "platform timeout + NoCatalogMatch stays ServerNoResponse");
+        AssertEqual(DriverUpdateService.ClassifyUiStatus(
+                new DriverCheckResult(emptyComponents, emptyUpdates, emptyVersions,
+                    IsComplete: false, PlatformSucceeded: false,
+                    PlatformStatus: DriverPlatformStatus.Rejected,
+                    SupportStatus: DriverSupportStatus.AmbiguousMatch),
+                allAnswered: false),
+            DriverCheckUiStatus.ModelAmbiguous, "ambiguous support result shows ModelAmbiguous");
+        AssertEqual(DriverUpdateService.ClassifyUiStatus(
+                new DriverCheckResult(emptyComponents, emptyUpdates, emptyVersions,
+                    IsComplete: false, PlatformSucceeded: false,
+                    PlatformStatus: DriverPlatformStatus.Failed,
+                    SupportStatus: DriverSupportStatus.AmbiguousMatch),
+                allAnswered: false),
+            DriverCheckUiStatus.ServerNoResponse, "platform failure + ambiguous support stays ServerNoResponse");
+        AssertEqual(DriverUpdateService.ClassifyUiStatus(
+                new DriverCheckResult(emptyComponents, emptyUpdates, emptyVersions,
+                    IsComplete: true, PlatformSucceeded: true,
+                    PlatformStatus: DriverPlatformStatus.Succeeded,
+                    SupportStatus: DriverSupportStatus.Matched),
+                allAnswered: true),
+            DriverCheckUiStatus.FullyChecked, "both healthy reports FullyChecked");
+        AssertEqual(DriverUpdateService.ClassifyUiStatus(
+                new DriverCheckResult(emptyComponents, emptyUpdates, emptyVersions,
+                    IsComplete: false, PlatformSucceeded: true,
+                    PlatformStatus: DriverPlatformStatus.Succeeded,
+                    SupportStatus: DriverSupportStatus.Incomplete),
+                allAnswered: false),
+            DriverCheckUiStatus.PartiallyChecked, "partial answer reports PartiallyChecked");
+
+        // Stage 2: BRN-H56 / OFFE00325659 package classification & AMD/Intel separation.
+        AssertEqual(DriverUpdateService.SupportComponentId("PCManager 17.2.0.63", "630"), 0, "category 630 ignored");
+        AssertEqual(DriverUpdateService.SupportComponentId("SafeErase 1.0", "630"), 0, "SafeErase ignored");
+        AssertEqual(DriverUpdateService.SupportComponentId("IntelChipset 10.1.56.27_Firmware", "631"), 1, "Intel chipset stays id=1");
+        AssertEqual(DriverUpdateService.SupportComponentId("IntelPPM 1.0.0.200_Firmware", "6314"), 55, "Intel PPM stays id=55");
+        AssertEqual(DriverUpdateService.SupportComponentId("AMDI2C 1.2.0.121_FirmwareACAJ", "631"), DriverUpdateService.AmdI2cComponentId, "AMDI2C split");
+        AssertEqual(DriverUpdateService.SupportComponentId("AMDPEP 1.0.40.1_FirmwareACAK", "631"), DriverUpdateService.AmdPepComponentId, "AMDPEP split");
+        AssertEqual(DriverUpdateService.SupportComponentId("AMDPPM 8.0.0.20_FirmwareACAM", "631"), DriverUpdateService.AmdPpmComponentId, "AMDPPM split");
+        AssertEqual(DriverUpdateService.SupportComponentId("AMDPSP 5.23.0.0_FirmwareACAN", "631"), DriverUpdateService.AmdPspComponentId, "AMDPSP split");
+        AssertEqual(DriverUpdateService.SupportComponentId("AMDSMBus 2.0.0.9_FirmwareACAP", "631"), DriverUpdateService.AmdSmbusComponentId, "AMDSMBus split");
+        AssertEqual(DriverUpdateService.SupportComponentId("AMDGPIO 2.2.0.130_FirmwareACAG", "631"), DriverUpdateService.AmdGpioComponentId, "AMDGPIO split");
+        AssertEqual(DriverUpdateService.SupportComponentId("AMDPMF 23.2.3.0_Firmware", "631"), DriverUpdateService.AmdPmfComponentId, "AMDPMF split");
+        AssertEqual(DriverUpdateService.SupportComponentId("AMDUnknown 9.9.9.9_Firmware", "631"), 0, "unknown AMD 631 package never merges into id=1");
+        AssertEqual(DriverUpdateService.SupportComponentId("HonorCamera 1.0.0.5_FirmwareAEJY", "6314"), DriverUpdateService.HonorCameraComponentId, "HonorCamera split from generic Camera");
+        AssertEqual(DriverUpdateService.SupportComponentId("Camera 1.0.0.38_ Firmware", "6314"), DriverUpdateService.CameraComponentId, "Camera keeps id=76");
+        AssertEqual(DriverUpdateService.SupportComponentId("Retime 1.0.6.0_FirmwareACAV", "6314"), DriverUpdateService.RetimeComponentId, "Retime gets dedicated id");
+        AssertEqual(DriverUpdateService.SupportComponentId("OSD 11.0.4.50 _Firmware", "638"), DriverUpdateService.HotkeyOsdComponentId, "OSD gets hotkey id");
+        AssertEqual(DriverUpdateService.NormalizeSupportVersion("1.15(Service)"), "1.15", "BIOS (Service) suffix stripped");
+        AssertEqual(DriverUpdateService.NormalizeSupportVersion("Fermi-Born-H5651-Monitor 20.6.8.11"), "20.6.8.11", "Monitor dotted version extracted");
+
+        // Camera branch + release-date selection: 2026 1.0.0.38 beats 2023 1.5.5279.389 for 1.0.x or unknown,
+        // while a machine already on 1.5.x keeps comparing within the 1.5.x branch.
+        var camNewInstalled = new DriverComponent(DriverUpdateService.CameraComponentId, "LuxvisionsCameraDrv", "Camera", "1.0.0.38", "");
+        var camOldInstalled = new DriverComponent(DriverUpdateService.CameraComponentId, "LuxvisionsCameraDrv", "Camera", "1.5.5279.300", "");
+        var camNewPkg = new DriverUpdate(camNewInstalled, "1.0.0.38", "", "https://consumer.honor.com/a.zip", 0, null, "2026-01-12", false);
+        var camOldPkg = new DriverUpdate(camNewInstalled, "1.5.5279.389", "", "https://consumer.honor.com/b.zip", 0, null, "2023-11-13", true);
+        AssertEqual(DriverUpdateService.SelectPreferredUpdate([camOldPkg, camNewPkg]).Version, "1.0.0.38",
+            "1.0.0.38 camera does not get shadowed by older 1.5.5279.389");
+        var camUnknownInstalled = camNewInstalled with { CurrentVersion = "0" };
+        AssertEqual(DriverUpdateService.SelectPreferredUpdate([
+                camOldPkg with { Component = camUnknownInstalled, IsUpdate = false },
+                camNewPkg with { Component = camUnknownInstalled, IsUpdate = false }]).Version,
+            "1.0.0.38", "unknown camera selects newest release date");
+        AssertEqual(DriverUpdateService.SelectPreferredUpdate([
+                camOldPkg with { Component = camOldInstalled, IsUpdate = true },
+                camNewPkg with { Component = camOldInstalled, IsUpdate = false }]).Version,
+            "1.5.5279.389", "1.5.x camera stays on the 1.5.x branch");
+        var zqcCamInstalled = camNewInstalled with { CurrentVersion = "20260317" };
+        AssertEqual(DriverUpdateService.SelectPreferredUpdate([
+                new DriverUpdate(zqcCamInstalled, "20260317", "", "https://consumer.honor.com/c.zip", 0, null, "2026-04-21", false),
+                new DriverUpdate(zqcCamInstalled, "20260619", "", "https://consumer.honor.com/d.zip", 0, null, "2026-06-24", true)]).Version,
+            "20260619", "date-coded ZQC-P cameras pick newest build");
+
+        // Local PnP component classification keeps AMD chipset drivers separate from Intel id=1 / id=55.
+        var amdDrivers = new DriverUpdateService.PnpDriver[]
+        {
+            new("AMD SMBus", @"PCI\VEN_1022&DEV_790B\3&11583659&0&A0", "2.0.0.9", "AMD", "System"),
+            new("AMD PPM Provisioning File", @"ACPI\AMDI0052\0", "8.0.0.20", "AMD", "System"),
+            new("AMD I2C Controller", @"ACPI\AMDI0010\0", "1.2.0.121", "AMD", "System"),
+            new("AMD GPIO Controller", @"ACPI\AMDI0030\0", "2.2.0.130", "AMD", "System"),
+            new("AMD PSP 11.0 Device", @"PCI\VEN_1022&DEV_15C7\4&1234", "5.23.0.0", "AMD", "SecurityDevices"),
+            new("AMD PMF", @"ACPI\AMDI0102\0", "23.2.3.0", "AMD", "System"),
+            new("Honor Camera DMFT", @"USB\VID_3277&PID_0045&MI_00\6&1234", "1.0.0.5", "HONOR", "Camera"),
+            new("Integrated Camera", @"USB\VID_3277&PID_0045&MI_00\6&1235", "1.0.0.38", "SunplusIT", "Camera")
+        };
+        var amdInstalled = DriverUpdateService.BuildInstalledComponents(amdDrivers, [], "1.15", "BRN-HXXB");
+        Assert(!amdInstalled.Any(c => c.Id == 1), "AMD SMBus does not populate generic Intel Chipset id=1");
+        Assert(!amdInstalled.Any(c => c.Id == 55), "AMD PPM does not populate Intel PPM id=55");
+        AssertEqual(amdInstalled.First(c => c.Id == DriverUpdateService.AmdSmbusComponentId).CurrentVersion, "2.0.0.9", "AMD SMBus mapped to 105");
+        AssertEqual(amdInstalled.First(c => c.Id == DriverUpdateService.AmdPpmComponentId).CurrentVersion, "8.0.0.20", "AMD PPM mapped to 103");
+        AssertEqual(amdInstalled.First(c => c.Id == DriverUpdateService.AmdI2cComponentId).CurrentVersion, "1.2.0.121", "AMD I2C mapped to 101");
+        AssertEqual(amdInstalled.First(c => c.Id == DriverUpdateService.AmdGpioComponentId).CurrentVersion, "2.2.0.130", "AMD GPIO mapped to 106");
+        AssertEqual(amdInstalled.First(c => c.Id == DriverUpdateService.AmdPspComponentId).CurrentVersion, "5.23.0.0", "AMD PSP mapped to 104");
+        AssertEqual(amdInstalled.First(c => c.Id == DriverUpdateService.AmdPmfComponentId).CurrentVersion, "23.2.3.0", "AMD PMF mapped to 107");
+        AssertEqual(amdInstalled.First(c => c.Id == DriverUpdateService.HonorCameraComponentId).CurrentVersion, "1.0.0.5", "Honor Camera mapped to 108");
+        AssertEqual(amdInstalled.First(c => c.Id == DriverUpdateService.CameraComponentId).CurrentVersion, "1.0.0.38", "Integrated Camera mapped to 76");
+
+        var intelDrivers = new DriverUpdateService.PnpDriver[]
+        {
+            new("Intel(R) SMBus - 7722", @"PCI\VEN_8086&DEV_7722\3&11583659&0&FC", "10.1.56.27", "INTEL", "System"),
+            new("Intel(R) PPM Provisioning File", @"ACPI\INTC1040\0", "1.0.0.200", "INTEL", "System")
+        };
+        var intelInstalled = DriverUpdateService.BuildInstalledComponents(intelDrivers, [], "1.12", "ZQC-P");
+        AssertEqual(intelInstalled.First(c => c.Id == 1).CurrentVersion, "10.1.56.27", "Intel SMBus stays on id=1");
+        AssertEqual(intelInstalled.First(c => c.Id == 55).CurrentVersion, "1.0.0.200", "Intel PPM stays on id=55");
+
+        // Stage 3: template model matching (BRN-HXXB + CPU tier) with duplicate lv3 entries and negative guards.
+        AssertEqual(DriverUpdateService.ExtractTemplateModelPrefix("BRN-HXXB"), ("BRN", "H"), "BRN-HXXB template prefix");
+        Assert(DriverUpdateService.ExtractTemplateModelPrefix("BRN-HXXB-PCB") is null, "PCB suffix ignored");
+        Assert(DriverUpdateService.ExtractTemplateModelPrefix("ZQC-P") is null, "exact model is not a template");
+        Assert(DriverUpdateService.ExtractProcessorTiers("AMD Ryzen 5 7640HS w/ Radeon 760M Graphics").SetEquals(["R5"]), "Ryzen 5 -> R5");
+        Assert(DriverUpdateService.ExtractProcessorTiers("荣耀笔记本 X16 锐龙版 2024R5集显 16GB+512GB (BRN-H56) Born-H5651").SetEquals(["R5"]), "Chinese adjacent R5 parsed");
+        Assert(DriverUpdateService.ExtractProcessorTiers("荣耀MagicBook X 16 Pro 锐龙版 2023 集显 R7 16GB+512GB (BRN-H76)").SetEquals(["R7"]), "R7 parsed");
+        AssertEqual(DriverUpdateService.ExtractProcessorTiers("Model R56").Count, 0, "R56 is not R5");
+        AssertEqual(DriverUpdateService.ExtractProcessorTiers("16GB DDR5 1R5").Count, 0, "DDR5 and 1R5 are not R5");
+
+        var catalog = new DriverUpdateService.SupportProduct[]
+        {
+            new("OFFE00325659", "荣耀笔记本 X16 锐龙版 2024 R5 集显 16GB+512GB (BRN-H56) Born-H5651"),
+            new("OFFE00325659", "荣耀笔记本 X16 锐龙版 2024 R5 集显 16GB+512GB (BRN-H56) Born-H5651"),
+            new("OFFE00325665", "荣耀MagicBook X 16 Pro 锐龙版 2023 集显 R7 16GB+512GB (BRN-H76) Born-H7651"),
+            new("OFFE00325671", "荣耀笔记本 X14 锐龙版 2024 R5 集显 16GB+512GB (FRI-H56) Fermi-H5651"),
+            new("OFFE00349901", "荣耀笔记本 X16 集显 I5 16GB+512GB (BRN-G56) Born-G5651A"),
+            new("OFFE00354523", "荣耀笔记本 X16 Plus 2024 R7 集显 16GB+512GB (BRI-76) BornI-7651"),
+            new("OFFE00461151", "荣耀MagicBook Pro 14 2026 Ultra X7-358H (ZQC-P) ZhuqueC")
+        };
+
+        var brnR5 = DriverUpdateService.MatchSupportOfferings(catalog,
+            new DriverUpdateService.MachineIdentity("BornHB", "C233", "AMD Ryzen 5 7640HS w/ Radeon 760M Graphics", 16,
+                ["BornHB", "C233", "BRN-HXXB", "BRN-HXXB-PCB"]));
+        Assert(!brnR5.Ambiguous && brnR5.Offerings.SequenceEqual(["OFFE00325659"]),
+            "BRN-HXXB + Ryzen 5 uniquely matches deduplicated OFFE00325659");
+
+        var brnR7 = DriverUpdateService.MatchSupportOfferings(catalog,
+            new DriverUpdateService.MachineIdentity("BornHB", "C233", "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics", 16,
+                ["BornHB", "C233", "BRN-HXXB", "BRN-HXXB-PCB"]));
+        Assert(!brnR7.Ambiguous && brnR7.Offerings.SequenceEqual(["OFFE00325665"]),
+            "BRN-HXXB + Ryzen 7 uniquely matches OFFE00325665");
+
+        var brnUnknownCpu = DriverUpdateService.MatchSupportOfferings(catalog,
+            new DriverUpdateService.MachineIdentity("BornHB", "C233", "", 16,
+                ["BornHB", "C233", "BRN-HXXB", "BRN-HXXB-PCB"]));
+        Assert(!brnUnknownCpu.Ambiguous && brnUnknownCpu.Offerings.Count == 0,
+            "BRN-HXXB without CPU tier never guesses a sibling SKU");
+
+        var brnR9 = DriverUpdateService.MatchSupportOfferings(catalog,
+            new DriverUpdateService.MachineIdentity("BornHB", "C233", "AMD Ryzen 9 7940HS", 16,
+                ["BornHB", "C233", "BRN-HXXB"]));
+        Assert(!brnR9.Ambiguous && brnR9.Offerings.Count == 0,
+            "BRN-HXXB + Ryzen 9 never falls back to R5 or R7");
+
+        var zqcExact = DriverUpdateService.MatchSupportOfferings(catalog,
+            new DriverUpdateService.MachineIdentity("ZQC-P", "C233", "Intel Core Ultra X7 358H", 32,
+                ["ZQC-P", "C233"]));
+        Assert(!zqcExact.Ambiguous && zqcExact.Offerings.SequenceEqual(["OFFE00461151"]),
+            "exact ZQC-P match remains unchanged");
+
+        var dupExact = DriverUpdateService.MatchSupportOfferings(
+            [
+                new("OFFE00349901", "荣耀笔记本 X16 集显 I5 16GB+512GB (BRN-G56) Born-G5651A"),
+                new("OFFE00349901", "荣耀笔记本 X16 集显 I5 16GB+512GB (BRN-G56) Born-G5651A")
+            ],
+            new DriverUpdateService.MachineIdentity("BRN-G56", "C233", "Intel Core i5-13420H", 16, ["BRN-G56"]));
+        Assert(!dupExact.Ambiguous && dupExact.Offerings.SequenceEqual(["OFFE00349901"]),
+            "duplicate lv3 entries for the same offering code are not treated as ambiguous");
+
+        // Stage 4: sanitized CPU summary for self-test reports.
+        AssertEqual(HardwareSelfTestService.FormatCpuSummary("AMD Ryzen 5 7640HS w/ Radeon 760M Graphics"),
+            "AMD Ryzen 5 7640HS (tier=R5)", "CPU summary strips iGPU suffix and adds tier");
+        AssertEqual(HardwareSelfTestService.FormatCpuSummary("  "), "unknown", "blank CPU summary is unknown");
     }
 }
 '@

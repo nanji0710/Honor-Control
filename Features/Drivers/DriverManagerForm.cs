@@ -680,18 +680,35 @@ internal sealed class DriverManagerForm : Form
             if (IsDisposed || _busyWithTransfer)
                 return;
             var result = check.Drivers;
-            if (!result.IsComplete && !result.PlatformSucceeded)
+            var allAnswered = result.AnsweredComponentIds is null
+                || DriverUpdateService.AreAllComponentsAnswered(result.Components, result.AnsweredComponentIds);
+            var uiStatus = DriverUpdateService.ClassifyUiStatus(result, allAnswered);
+            if (uiStatus is DriverCheckUiStatus.ServerNoResponse
+                or DriverCheckUiStatus.ModelNotMatched
+                or DriverCheckUiStatus.ModelAmbiguous)
             {
                 ClearUpdateCheckCache(attempted);
                 ResetRowsToUnchecked();
                 SetUpdatesStatus(
-                    L.T("Сервер HONOR не ответил, попробуйте позже", "HONOR server did not respond, try again later", "荣耀服务器无响应，请稍后重试"),
+                    uiStatus switch
+                    {
+                        DriverCheckUiStatus.ModelNotMatched => L.T(
+                            "Модель не найдена в каталоге HONOR",
+                            "This model was not matched in the HONOR catalog",
+                            "暂未在荣耀目录中匹配到当前机型"),
+                        DriverCheckUiStatus.ModelAmbiguous => L.T(
+                            "Найдено несколько похожих моделей в каталоге HONOR, подбор пропущен",
+                            "Multiple matching models found in the HONOR catalog, match skipped",
+                            "荣耀目录存在多个候选配置，已跳过自动匹配"),
+                        _ => L.T(
+                            "Сервер HONOR не ответил, попробуйте позже",
+                            "HONOR server did not respond, try again later",
+                            "荣耀服务器无响应，请稍后重试")
+                    },
                     _turbo, isIdle: true);
                 return;
             }
-            var allAnswered = result.AnsweredComponentIds is null
-                || DriverUpdateService.AreAllComponentsAnswered(result.Components, result.AnsweredComponentIds);
-            var fullyChecked = result.IsComplete && result.PlatformSucceeded && allAnswered;
+            var fullyChecked = uiStatus == DriverCheckUiStatus.FullyChecked;
             if (!fullyChecked)
                 ClearUpdateCheckCache(attempted);
 
@@ -1339,7 +1356,14 @@ internal sealed class DriverManagerForm : Form
 
     private static string Category(DriverComponent component) => component.Id switch
     {
-        1 or 2 or 4 or 6 or 12 or 55 or 56 or 65 or 73 or 74 => L.T("Чипсет", "Chipset", "芯片组"),
+        1 or 2 or 4 or 6 or 12 or 55 or 56 or 65 or 73 or 74
+            or DriverUpdateService.AmdI2cComponentId
+            or DriverUpdateService.AmdPepComponentId
+            or DriverUpdateService.AmdPpmComponentId
+            or DriverUpdateService.AmdPspComponentId
+            or DriverUpdateService.AmdSmbusComponentId
+            or DriverUpdateService.AmdGpioComponentId
+            or DriverUpdateService.AmdPmfComponentId => L.T("Чипсет", "Chipset", "芯片组"),
         3 or 87 => L.T("Графика", "Graphics", "显卡"),
         14 => L.T("Аудио", "Audio", "音频"),
         15 => L.T("Сеть", "Networking", "网络"),
@@ -1349,7 +1373,9 @@ internal sealed class DriverManagerForm : Form
         52 => "NFC",
         // Windows Studio Effects processes the camera image; under "Graphics" the
         // row read as a display driver.
-        76 or 78 => L.T("Камера", "Camera", "摄像头"),
+        76 or 78 or DriverUpdateService.HonorCameraComponentId => L.T("Камера", "Camera", "摄像头"),
+        DriverUpdateService.HotkeyOsdComponentId => L.T("Горячие клавиши", "Hotkeys", "热键"),
+        DriverUpdateService.RetimeComponentId => L.T("Интерфейс USB-C", "USB-C", "接口"),
         88 => L.T("Программы и утилиты", "Software and utilities", "软件和工具"),
         23 => "BIOS",
         _ => component.DisplayName
@@ -1382,6 +1408,16 @@ internal sealed class DriverManagerForm : Form
         74 => "Intel NPU",
         76 => L.T("Камера", "Camera", "摄像头"),
         78 => "Windows Studio Effects",
+        DriverUpdateService.AmdI2cComponentId => "AMD I2C",
+        DriverUpdateService.AmdPepComponentId => "AMD PEP",
+        DriverUpdateService.AmdPpmComponentId => "AMD PPM",
+        DriverUpdateService.AmdPspComponentId => "AMD PSP",
+        DriverUpdateService.AmdSmbusComponentId => "AMD SMBus",
+        DriverUpdateService.AmdGpioComponentId => "AMD GPIO",
+        DriverUpdateService.AmdPmfComponentId => "AMD PMF",
+        DriverUpdateService.HonorCameraComponentId => "HONOR Camera",
+        DriverUpdateService.RetimeComponentId => "USB-C Retimer",
+        DriverUpdateService.HotkeyOsdComponentId => "OSD",
         87 => L.T("Виртуальный дисплей", "Virtual Display", "虚拟显示器"),
         88 => L.T("Виртуальное HID-устройство", "Virtual HID", "虚拟 HID 设备"),
         _ => component.DisplayName

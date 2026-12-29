@@ -127,6 +127,17 @@ internal static class HardwareSelfTestService
             honorIdDetail += $", fallbackSku={sanitizedMachineInfo.SystemSku}";
         AddNote($"HONOR ID: {honorIdDetail}");
         AddNote($"BIOS: {sanitizedMachineInfo.BiosVersion}");
+        var cpuName = SafeCall(ReadProcessorName, out _);
+        AddNote($"CPU: {FormatCpuSummary(cpuName)}");
+        var templatePrefix = DriverUpdateService.ExtractTemplateModelPrefix(sanitizedMachineInfo.Model);
+        var cpuTiers = DriverUpdateService.ExtractProcessorTiers(cpuName);
+        if (templatePrefix is { } prefix)
+        {
+            var tierText = cpuTiers.Count > 0
+                ? string.Join(',', cpuTiers.OrderBy(tier => tier, StringComparer.OrdinalIgnoreCase))
+                : "unknown";
+            AddNote($"Driver catalog hint: template={prefix.Family}-{prefix.Series}XX, cpuTier={tierText}");
+        }
         AddNote($"Language: {L.Language}, System theme: {(SystemTheme.IsDark ? "Dark" : "Light")}");
 
         var elevated = IsProcessElevated();
@@ -738,6 +749,55 @@ internal static class HardwareSelfTestService
         }
 
         addOk("Cached WMI sensor snapshot", FormatCachedSnapshotSummary(snapshot));
+    }
+
+    private static string? ReadProcessorName()
+    {
+        using var searcher = new ManagementObjectSearcher("SELECT Name FROM Win32_Processor");
+        using var results = searcher.Get();
+        foreach (ManagementBaseObject item in results)
+        {
+            using (item)
+            {
+                var name = item["Name"]?.ToString();
+                if (!string.IsNullOrWhiteSpace(name))
+                    return name.Trim();
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Formats a compact, sanitized CPU label (stripping integrated-GPU suffixes and
+    /// unexpected punctuation) plus its normalized catalog tier (e.g. R5, R7, U7).
+    /// </summary>
+    internal static string FormatCpuSummary(string? rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName))
+            return "unknown";
+
+        var cleaned = rawName.Trim();
+        var withIndex = cleaned.IndexOf(" w/", StringComparison.OrdinalIgnoreCase);
+        if (withIndex > 0)
+            cleaned = cleaned[..withIndex].Trim();
+        var withComma = cleaned.IndexOf(" with ", StringComparison.OrdinalIgnoreCase);
+        if (withComma > 0)
+            cleaned = cleaned[..withComma].Trim();
+        var filtered = new string(cleaned
+            .Where(ch => char.IsLetterOrDigit(ch) || ch is ' ' or '-' or '.' or '(' or ')')
+            .ToArray());
+        filtered = System.Text.RegularExpressions.Regex.Replace(filtered, @"\s+", " ").Trim();
+        if (filtered.Length > 64)
+            filtered = filtered[..64].TrimEnd();
+        if (filtered.Length == 0)
+            return "unknown";
+
+        var tiers = DriverUpdateService.ExtractProcessorTiers(rawName);
+        if (tiers.Count == 0)
+            return filtered;
+
+        var tierList = string.Join(',', tiers.OrderBy(tier => tier, StringComparer.OrdinalIgnoreCase));
+        return $"{filtered} (tier={tierList})";
     }
 
     internal static string FormatCachedSnapshotSummary(HardwareSensorSnapshot snapshot)

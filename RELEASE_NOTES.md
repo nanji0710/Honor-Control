@@ -1,7 +1,12 @@
 ## Unreleased
 
+Added:
+
+- **Sanitized CPU summary and template catalog hint** in the hardware compatibility self-test to help distinguish sibling AMD/Intel SKUs such as `BRN-H56` (R5) and `BRN-H76` (R7).
+
 Fixed:
 
+- **Driver updates on `BRN-HXXB` / `BRN-H56` and unmatched models**: distinguished clean platform rejections and unmatched or ambiguous support-catalog entries from network timeouts (preventing misleading "server did not respond" messages), added CPU-tier-gated fallback matching for `XX`-placeholder chassis codes (such as `BRN-HXXB` with Ryzen 5 matching `OFFE00325659` without crossing to `BRN-H76`), deduplicated duplicate `lv3` offering codes before ambiguity checks, skipped software-download category `630`, split AMD chipset sub-packages (`AMDI2C`, `AMDPEP`, `AMDPPM`, `AMDPSP`, `AMDSMBus`, `AMDGPIO`, `AMDPMF`) and `HonorCamera` away from generic Intel chipset/camera entries, kept synthetic support-only IDs out of update-platform requests, and selected the matching camera branch or newest release date so older higher-numbered drivers do not shadow newer ones.
 - The control panel no longer reapplies the scrollbar theme when switching between pages, preventing the scrollbar from flashing.
 
 ## Honor MagicBook Helper 3.2.0
