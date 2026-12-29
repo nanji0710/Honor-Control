@@ -110,6 +110,14 @@ internal static class WindowsPowerModeService
     }
 
     /// <summary>
+    /// Whether entering BIOS high performance should also write the Windows overlay. A
+    /// non-Balanced scheme (such as PC Manager's Honor Performance plan) has no overlay, and
+    /// older Windows builds have no overlay API at all; neither is a failure of high performance.
+    /// </summary>
+    internal static bool CanApplyOverlayForPerformanceMode(bool overlaySupported, bool balancedSchemeActive)
+        => overlaySupported && balancedSchemeActive;
+
+    /// <summary>
     /// Syncs the Windows overlay after BIOS performance mode has entered or left high
     /// performance. Returns false only when the overlay write itself failed, leaving the
     /// restore snapshot intact so a later retry can recover it.
@@ -117,7 +125,19 @@ internal static class WindowsPowerModeService
     internal static bool SyncForPerformanceMode(bool performanceActive, string trigger)
     {
         if (performanceActive)
-            return TrySetOverlayIfBalanced(WindowsPowerMode.BestPerformance, trigger);
+        {
+            if (!CanApplyOverlayForPerformanceMode(
+                    WindowsPowerModeController.IsOverlaySupported,
+                    WindowsPowerModeController.IsBalancedSchemeActive()))
+                return true;
+
+            if (TrySetOverlayIfBalanced(WindowsPowerMode.BestPerformance, trigger))
+                return true;
+
+            // The plan can change between the check and the write. A switch to a non-Balanced
+            // plan means the overlay no longer applies, not that high performance failed.
+            return !WindowsPowerModeController.IsBalancedSchemeActive();
+        }
 
         var overlayActive = WindowsPowerModeController.IsOverlaySupported
             && WindowsPowerModeController.IsBalancedSchemeActive();
@@ -132,6 +152,12 @@ internal static class WindowsPowerModeService
                 HardwareSettings.WindowsPowerModeBeforePerformance);
             if (!TrySetOverlayIfBalanced(restore, trigger))
             {
+                if (!WindowsPowerModeController.IsBalancedSchemeActive())
+                {
+                    HardwareSettings.WindowsPowerModeBeforePerformance = null;
+                    return true;
+                }
+
                 AppLog.Error($"Could not restore Windows power mode to {restore} ({trigger}); keeping restore snapshot");
                 return false;
             }

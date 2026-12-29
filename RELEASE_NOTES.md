@@ -7,6 +7,7 @@ Added:
 Fixed:
 
 - **Driver updates on `BRN-HXXB` / `BRN-H56` and unmatched models**: distinguished clean platform rejections and unmatched or ambiguous support-catalog entries from network timeouts (preventing misleading "server did not respond" messages), added CPU-tier-gated fallback matching for `XX`-placeholder chassis codes (such as `BRN-HXXB` with Ryzen 5 matching `OFFE00325659` without crossing to `BRN-H76`), deduplicated duplicate `lv3` offering codes before ambiguity checks, skipped software-download category `630`, split AMD chipset sub-packages (`AMDI2C`, `AMDPEP`, `AMDPPM`, `AMDPSP`, `AMDSMBus`, `AMDGPIO`, `AMDPMF`) and `HonorCamera` away from generic Intel chipset/camera entries, kept synthetic support-only IDs out of update-platform requests, and selected the matching camera branch or newest release date so older higher-numbered drivers do not shadow newer ones.
+- **High performance mode on non-Balanced power plans**: stopped reporting `Could not apply the power mode` when Windows uses a non-Balanced scheme (such as Honor Performance) or lacks overlay support, treating the optional Windows overlay sync as skipped instead of failed (including when the plan changes between check and write).
 - The control panel no longer reapplies the scrollbar theme when switching between pages, preventing the scrollbar from flashing.
 
 ## Honor MagicBook Helper 3.2.0

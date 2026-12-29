@@ -705,6 +705,19 @@ internal static class VerifyMain
             !WindowsPowerModeService.ShouldRetryAcPerformanceOnStatusChange(
                 true, true, WindowsPowerMode.BestPerformance, PowerLineStatus.Online, PowerLineStatus.Online, false),
             "Pending AC BestPerformance stays deferred below 20%");
+
+        Assert(
+            !WindowsPowerModeService.CanApplyOverlayForPerformanceMode(false, false),
+            "No overlay API and no Balanced scheme: overlay is skipped");
+        Assert(
+            !WindowsPowerModeService.CanApplyOverlayForPerformanceMode(false, true),
+            "No overlay API on a Balanced scheme: overlay is skipped");
+        Assert(
+            !WindowsPowerModeService.CanApplyOverlayForPerformanceMode(true, false),
+            "Non-Balanced plan such as Honor Performance: overlay is skipped");
+        Assert(
+            WindowsPowerModeService.CanApplyOverlayForPerformanceMode(true, true),
+            "Supported overlay on a Balanced scheme: overlay is applied");
     }
 
     private static void VerifyHonorServices()
