@@ -36,6 +36,7 @@ internal static class HardwareSettings
     private const string GpuOverclockMemoryOffsetValue = "GpuOverclockMemoryOffset";
     private const string FanLevelValue = "FanLevel";
     private const string PerformanceTuningValuesValue = "PerformanceTuningValues";
+    private const string CpuPowerTuningValuesValue = "CpuPowerTuningValues";
     private const string BatteryProtectionValue = "BatteryProtectionMode";
     private const string PreferredBatteryProtectionValue = "PreferredBatteryProtectionMode";
     private const string OneTimeFullChargeRestoreValue = "OneTimeFullChargeRestoreMode";
@@ -1028,6 +1029,13 @@ internal static class HardwareSettings
     {
         get => ReadString(PerformanceTuningValuesValue);
         set => WriteString(PerformanceTuningValuesValue, value);
+    }
+
+    /// <summary>Applied CPU power limits in PL1,PL2,Tau,TCC order, comma-separated.</summary>
+    internal static string? CpuPowerTuningValues
+    {
+        get => ReadString(CpuPowerTuningValuesValue);
+        set => WriteString(CpuPowerTuningValuesValue, value);
     }
 
     /// <summary>

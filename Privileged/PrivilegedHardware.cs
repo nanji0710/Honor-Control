@@ -661,6 +661,11 @@ internal static class PrivilegedHardware
     internal static Task<bool> TryRunGpuOverclockTaskAsync(int coreMhz, int memoryMhz, Elevation elevation = Elevation.Interactive)
         => Task.Run(() => TryRunTask(elevation, GpuOverclockTaskArgument, $"{coreMhz},{memoryMhz}"));
 
+    internal const string CpuPowerLimitTaskArgument = "--apply-cpu-power-limits";
+
+    internal static Task<bool> TryRunCpuPowerLimitTaskAsync(string values, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, CpuPowerLimitTaskArgument, values));
+
     internal static Task<bool> TryRunTouchscreenTaskAsync(bool off)
         => Task.Run(() => TryRunTask(Elevation.Interactive, "--apply-touchscreen-off", off.ToString()));
 
@@ -1078,6 +1083,15 @@ internal static class PrivilegedHardware
                 if (!HonorHnsdk.IsBasicTuningSupported
                     || !PerformanceTuningController.Apply(tuningValues).Ok)
                     throw new PrivilegedCommandException(PerformanceTuningController.FailureMessage);
+                return true;
+            case CpuPowerLimitTaskArgument when PerformanceTuningProfile.TryLoad(out var cpuProfile)
+                && cpuProfile is not null
+                && cpuProfile.TryParseCpuValues(value, out var cpuValues):
+                var cpuLimits = cpuProfile.ExtractCpuLimits(cpuValues);
+                if (!CpuPowerLimitController.IsSupported()
+                    || !CpuPowerLimitController.ApplyViaHelper(
+                        cpuLimits.Pl1, cpuLimits.Pl2, cpuLimits.Tau, cpuLimits.Tcc).Ok)
+                    throw new PrivilegedCommandException(CpuPowerLimitController.FailureMessage);
                 return true;
             case GpuOverclockTaskArgument when GpuOverclockController.TryParseOffsets(value, out var coreOffset, out var memoryOffset):
                 if (!GpuOverclockController.IsSupported()

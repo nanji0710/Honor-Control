@@ -44,6 +44,9 @@ internal static class HonorHnsdk
     private delegate int IntProc(int value);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int TwoIntProc(int first, int second);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int SetBasicOptimizeProc(
         int singlePl1, int dualPl1, int singlePl2, int tau, int tcc,
         int nvidiaDb, int cpuMaxPower, int maxTgp, int maxTemperature, int cpuWattage);
@@ -70,6 +73,9 @@ internal static class HonorHnsdk
     private static ZeroArgIntProc? _getSupportMode;
     private static SetBasicOptimizeProc? _setBasicOptimizeItems;
     private static FanSpeedProc? _getFanSpeed;
+    private static TwoIntProc? _setCpuPlx;
+    private static IntProc? _setTau;
+    private static IntProc? _setTcc;
 
     private static bool _initialized;
     private static int _initStatus = -1;
@@ -165,6 +171,24 @@ internal static class HonorHnsdk
     /// </summary>
     internal static bool SupportsBasicTuning(int supportMode)
         => ((supportMode >> 11) & 1) == 1 && ((supportMode >> 4) & 1) == 1;
+
+    /// <summary>
+    /// CPU package limits (PL1/PL2/Tau/TCC) use the granular MMIO/MSR setters instead of
+    /// the custom-mode WMI packet. They need the Intel OS2SOC helper DLL (staged next to
+    /// the process executable) and only exist on performance-capable Hunter platforms.
+    /// </summary>
+    internal static bool IsCpuPowerLimitSupported
+    {
+        get
+        {
+            lock (Gate)
+                return EnsureProbed()
+                    && _setCpuPlx is not null
+                    && _setTau is not null
+                    && _setTcc is not null
+                    && (_highPerformanceModAble || _hunterModAble);
+        }
+    }
 
     internal static bool IsGpuOverclockSupported
     {
@@ -276,6 +300,61 @@ internal static class HonorHnsdk
         }
     }
 
+    /// <summary>
+    /// Applies the CPU package limits through the granular HNSDK exports. The caller must
+    /// run this in a process whose directory contains the installed OS2SOCService.dll
+    /// (see CpuPowerLimitController), otherwise HNSDK cannot load the Intel MMIO helper.
+    /// </summary>
+    internal static (bool Ok, string? Error) ApplyCpuPowerLimits(int pl1, int pl2, int tau, int tcc)
+    {
+        TwoIntProc? setPlx;
+        IntProc? setTau;
+        IntProc? setTcc;
+        lock (Gate)
+        {
+            if (!EnsureProbed()
+                || _setCpuPlx is null
+                || _setTau is null
+                || _setTcc is null)
+                return (false, "HNSDK CPU limit exports are unavailable");
+            setPlx = _setCpuPlx;
+            setTau = _setTau;
+            setTcc = _setTcc;
+        }
+
+        try
+        {
+            var plxStatus = setPlx(pl1, pl2);
+            if (plxStatus != StatusSuccess)
+            {
+                AppLog.Info($"HNSDK_SetCPUPLx({pl1}, {pl2}) returned status {plxStatus}");
+                return (false, $"HNSDK_SetCPUPLx returned {plxStatus}");
+            }
+
+            var tauStatus = setTau(tau);
+            if (tauStatus != StatusSuccess)
+            {
+                AppLog.Info($"HNSDK_SetTau({tau}) returned status {tauStatus}");
+                return (false, $"HNSDK_SetTau returned {tauStatus}");
+            }
+
+            var tccStatus = setTcc(tcc);
+            if (tccStatus != StatusSuccess)
+            {
+                AppLog.Info($"HNSDK_SetTcc({tcc}) returned status {tccStatus}");
+                return (false, $"HNSDK_SetTcc returned {tccStatus}");
+            }
+
+            AppLog.Info($"HNSDK CPU limits applied: PL1={pl1}, PL2={pl2}, Tau={tau}, TCC={tcc}");
+            return (true, null);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("HNSDK CPU power limit call failed", exception);
+            return (false, exception.Message);
+        }
+    }
+
     /// <summary>Applies the ten CPU/GPU power limits through HNSDK_SetBasicOptimizeItems.</summary>
     internal static (bool Ok, int Status) SetBasicOptimizeItems(IReadOnlyList<int> values)
     {
@@ -370,6 +449,9 @@ internal static class HonorHnsdk
             _getSupportMode = OptionalInt(module, "HNSDK_GetSupportMode");
             _setBasicOptimizeItems = OptionalDelegate<SetBasicOptimizeProc>(module, "HNSDK_SetBasicOptimizeItems");
             _getFanSpeed = OptionalDelegate<FanSpeedProc>(module, "HNSDK_GetFanSpeed");
+            _setCpuPlx = OptionalDelegate<TwoIntProc>(module, "HNSDK_SetCPUPLx");
+            _setTau = OptionalIntProc(module, "HNSDK_SetTau");
+            _setTcc = OptionalIntProc(module, "HNSDK_SetTcc");
 
             try
             {
@@ -393,7 +475,7 @@ internal static class HonorHnsdk
             ReadCapabilities();
             AppLog.Info($"HNSDK loaded from {path}: fanLevels={(_fanLevelEnable ? _fanLevelCount : 0)}, "
                 + $"systemFan={_systemFanSupport}, supportMode=0x{_supportMode:X}, "
-                + $"basicTuning={IsBasicTuningSupported}, "
+                + $"basicTuning={IsBasicTuningSupported}, cpuLimits={IsCpuPowerLimitSupported}, "
                 + $"gpuOverclock={_setGpuOverclockG is not null && _setGpuOverclockM is not null}");
             return true;
         }

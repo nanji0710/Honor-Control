@@ -91,6 +91,14 @@ internal sealed class PerformanceTuningProfile
         TuningParameter.GpuCpuWattage
     ];
 
+    internal static readonly TuningParameter[] CpuParameters =
+    [
+        TuningParameter.CpuSinglePl1,
+        TuningParameter.CpuSinglePl2,
+        TuningParameter.CpuTau,
+        TuningParameter.CpuTcc
+    ];
+
     private readonly TuningRange[] _ranges;
     private readonly int[] _defaults;
     private readonly int[] _initialValues;
@@ -123,6 +131,78 @@ internal sealed class PerformanceTuningProfile
 
     internal static string Serialize(IReadOnlyList<int> values)
         => string.Join(',', values.Select(value => value.ToString(CultureInfo.InvariantCulture)));
+
+    /// <summary>The four CPU limits exposed by the granular HNSDK setters.</summary>
+    internal readonly record struct CpuLimitValues(int Pl1, int Pl2, int Tau, int Tcc);
+
+    internal CpuLimitValues DefaultCpuLimits => new(
+        _defaults[(int)TuningParameter.CpuSinglePl1],
+        _defaults[(int)TuningParameter.CpuSinglePl2],
+        _defaults[(int)TuningParameter.CpuTau],
+        _defaults[(int)TuningParameter.CpuTcc]);
+
+    internal CpuLimitValues InitialCpuLimits => new(
+        _initialValues[(int)TuningParameter.CpuSinglePl1],
+        _initialValues[(int)TuningParameter.CpuSinglePl2],
+        _initialValues[(int)TuningParameter.CpuTau],
+        _initialValues[(int)TuningParameter.CpuTcc]);
+
+    internal CpuLimitValues NormalizeCpuLimits(CpuLimitValues values) => new(
+        _ranges[(int)TuningParameter.CpuSinglePl1].Normalize(values.Pl1),
+        _ranges[(int)TuningParameter.CpuSinglePl2].Normalize(values.Pl2),
+        _ranges[(int)TuningParameter.CpuTau].Normalize(values.Tau),
+        _ranges[(int)TuningParameter.CpuTcc].Normalize(values.Tcc));
+
+    internal CpuLimitValues ExtractCpuLimits(IReadOnlyList<int> values) => new(
+        values[(int)TuningParameter.CpuSinglePl1],
+        values[(int)TuningParameter.CpuSinglePl2],
+        values[(int)TuningParameter.CpuTau],
+        values[(int)TuningParameter.CpuTcc]);
+
+    internal int[] ExpandCpuLimits(CpuLimitValues values)
+    {
+        var result = (int[])_defaults.Clone();
+        result[(int)TuningParameter.CpuSinglePl1] = values.Pl1;
+        result[(int)TuningParameter.CpuSinglePl2] = values.Pl2;
+        result[(int)TuningParameter.CpuTau] = values.Tau;
+        result[(int)TuningParameter.CpuTcc] = values.Tcc;
+        return result;
+    }
+
+    internal static string SerializeCpuLimits(CpuLimitValues values)
+        => string.Join(',', new[] { values.Pl1, values.Pl2, values.Tau, values.Tcc }
+            .Select(value => value.ToString(CultureInfo.InvariantCulture)));
+
+    internal bool TryParseCpuLimits(string? text, out CpuLimitValues values)
+    {
+        values = default;
+        var parts = text?.Split(',', StringSplitOptions.TrimEntries);
+        if (parts is not { Length: 4 })
+            return false;
+
+        var parsed = new int[4];
+        for (var index = 0; index < parts.Length; index++)
+        {
+            if (!int.TryParse(parts[index], NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed[index]))
+                return false;
+        }
+
+        var candidate = new CpuLimitValues(parsed[0], parsed[1], parsed[2], parsed[3]);
+        if (NormalizeCpuLimits(candidate) != candidate)
+            return false;
+
+        values = candidate;
+        return true;
+    }
+
+    internal bool TryParseCpuValues(string? text, out int[] values)
+    {
+        values = [];
+        if (!TryParseCpuLimits(text, out var limits))
+            return false;
+        values = ExpandCpuLimits(limits);
+        return true;
+    }
 
     internal bool TryParseValues(string? text, out int[] values)
     {

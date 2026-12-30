@@ -7,13 +7,13 @@ Added:
 - **Fan noise mode**: quiet / standard / noisy fan noise levels through the firmware `0x0C07` command, with `--set-noise-mode <Quiet|Standard|Noisy>` for scripts.
 - **Fan level**: HNSDK smart fan levels (`HNSDK_AdjustSmartFan`) with the numeric range and default read from the installed SDK and HunterCamp configuration (`--set-fan-level <level>`); the card appears only when the SDK reports fan-level support.
 - **GPU overclock**: uses HONOR HunterCamp's `HNSDK.dll` when installed, with adjustable core (0–200 MHz) and memory (0–400 MHz) offsets whose defaults come from the installed `HunterCampCustomMode.xml` (usually +150 / +300 MHz). Writes run through the elevated privileged task, the card is hidden without the SDK, and the saved offsets are re-applied at startup (`--set-gpu-overclock <core,memory>`).
-- **Power limits (custom-mode models)**: CPU/GPU power and temperature limits through `HNSDK_SetBasicOptimizeItems`, with ranges and defaults from the installed `HunterCampCustomMode.xml`. Capability-gated on the SDK support mask (NVWA + custom-mode bits), so models such as the WIN H7 / NWB2-G without custom-mode support keep the card hidden; `--set-performance-tuning` accepts the ten values for supported models.
+- **Power limits**: CPU package limits (PL1/PL2, Tau, TCC) use HNSDK's granular MMIO setters with ranges and defaults from the installed `HunterCampCustomMode.xml`; a staged helper runs with the system-installed `OS2SOCService.dll` beside it so HNSDK can load the Intel helper. The GPU-side fields (Dynamic Boost, TGP, GPU temperature, total CPU power) use the custom-mode WMI command `0x1703`, which the WIN H7 / NWB2-G BIOS rejects with error 238, so that model gets the CPU-only card; custom-mode models get all ten fields through `HNSDK_SetBasicOptimizeItems`. CLI: `--set-cpu-power-limits`, plus `--set-performance-tuning` for full models.
 - **2026 touchpad generation**: `VID_347D:7853` touchpads (e.g. `ACPI\BLTP785` on the WIN H7) are now recognised and expose the edge/corner gesture settings; press sensitivity and vibration remain available for the older 9-byte Goodix force pads only.
 - **GPU cell on the Overview state card**: the C: free-space cell is replaced by GPU VRAM usage, temperature and utilization (read through NVML; shown as a dash without an NVIDIA GPU or when the device idles).
 
 Changed:
 
-- `--set-power-unlock` also accepts the new mode names; new HNSDK controls are available as `--set-fan-level`, `--set-gpu-overclock` and `--set-performance-tuning`; the README (zh/en/ru) documents the new controls and limits.
+- `--set-power-unlock` also accepts the new mode names; new HNSDK controls are available as `--set-fan-level`, `--set-gpu-overclock`, `--set-cpu-power-limits` and `--set-performance-tuning`; the README (zh/en/ru) documents the new controls and limits.
 
 ## Honor MagicBook Helper 3.2.0
 

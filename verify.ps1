@@ -5530,6 +5530,23 @@ internal static class VerifyMain
         Assert(PerformanceTuningProfile.TryReadGpuOverclockDefaults(xml, out var ocCore, out var ocMemory) && ocCore == 150 && ocMemory == 300, "GPU OC defaults read from XML");
         AssertEqual(profile.NormalizeAll([155, 125, 210, 56, 104, 12, 99, 100, 87, 140])[(int)TuningParameter.GpuNvidiaDb], 10, "NormalizeAll snaps step");
         AssertEqual(profile.NormalizeAll([155, 125, 210, 56, 104, 12, 99, 100, 87, 140])[(int)TuningParameter.GpuCpuMaxPower], 15, "NormalizeAll snaps after clamping");
+
+        // CPU-only granular limits use PL1,PL2,Tau,TCC with the same XML ranges.
+        Assert(profile.TryParseCpuLimits("155,210,56,104", out var cpuLimits), "CPU limits parsed");
+        Assert(PerformanceTuningProfile.SerializeCpuLimits(cpuLimits) == "155,210,56,104", "CPU limits serialize");
+        Assert(profile.DefaultCpuLimits == new PerformanceTuningProfile.CpuLimitValues(155, 210, 56, 104), "CPU defaults extracted");
+        Assert(profile.TryParseCpuValues("155,210,56,104", out var cpuFull), "CPU values expanded");
+        AssertEqual(cpuFull[(int)TuningParameter.CpuSinglePl1], 155, "Expanded PL1");
+        AssertEqual(cpuFull[(int)TuningParameter.CpuSinglePl2], 210, "Expanded PL2");
+        AssertEqual(cpuFull[(int)TuningParameter.CpuDualPl1], 125, "Expanded non-CPU fields keep defaults");
+        AssertEqual(cpuFull[(int)TuningParameter.GpuNvidiaDb], 15, "Expanded GPU fields keep defaults");
+        Assert(!profile.TryParseCpuLimits("155,210,56,84", out _), "CPU TCC out of range rejected");
+        Assert(!profile.TryParseCpuLimits("155,210,56", out _), "Short CPU limit list rejected");
+        var clampedCpu = profile.NormalizeCpuLimits(new PerformanceTuningProfile.CpuLimitValues(999, 0, 0, 200));
+        Assert(clampedCpu == new PerformanceTuningProfile.CpuLimitValues(160, 60, 20, 105), "CPU limits clamp to XML ranges");
+        Assert(CpuPowerLimitController.TryParseValues("155,210,56,104", out var cpuPl1, out var cpuPl2, out var cpuTau, out var cpuTcc), "Helper CPU values parsed");
+        Assert(cpuPl1 == 155 && cpuPl2 == 210 && cpuTau == 56 && cpuTcc == 104, "Helper CPU values extracted");
+        Assert(!CpuPowerLimitController.TryParseValues("155,210,56", out _, out _, out _, out _), "Helper short CPU value rejected");
     }
 }
 '@

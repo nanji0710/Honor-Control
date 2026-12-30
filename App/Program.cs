@@ -55,6 +55,7 @@ internal static class Program
             "--set-noise-mode" => Interactive(AlsoRegister(SetFanNoiseMode), value),
             "--set-fan-level" => Interactive(AlsoRegister(SetFanLevel), value),
             "--set-performance-tuning" => Interactive(AlsoRegister(SetPerformanceTuning), value),
+            "--set-cpu-power-limits" => Interactive(AlsoRegister(SetCpuPowerLimits), value),
             "--set-gpu-overclock" => Interactive(AlsoRegister(SetGpuOverclock), value),
             // Automatic switches and validated UI applies persist preferences in the caller.
             PrivilegedHardware.PowerUnlockElevationArgument => Interactive(AlsoRegister(ApplyPowerUnlock), value),
@@ -98,6 +99,7 @@ internal static class Program
             "--apply-noise-mode" => Silent(ApplyFanNoiseMode, value),
             "--apply-fan-level" => Silent(ApplyFanLevel, value),
             "--apply-performance-tuning" => Silent(ApplyPerformanceTuning, value),
+            "--apply-cpu-power-limits" => Silent(ApplyCpuPowerLimits, value),
             "--apply-gpu-overclock" => Silent(ApplyGpuOverclock, value),
             BiosColorCalibration.RestoreArgument => Silent(RestoreBiosColorProfile, value),
 
@@ -128,6 +130,9 @@ internal static class Program
             // and launches it with this argument; the helper performs the IOCTL and writes
             // its result to the file named by the last argument.
             "--gpu-mode-helper" => GpuModeController.RunHelperFromArguments(args),
+            // Child process of the CPU power-limit command: HNSDK looks for OS2SOCService.dll
+            // beside the running executable, so the staged helper runs with that DLL next to it.
+            "--cpu-power-limits-helper" => CpuPowerLimitController.RunHelperFromArguments(args),
             "--restart-after" => RunTrayAfter(value),
 
             // An unknown switch used to raise a full-fledged tray instance, and with
@@ -585,6 +590,47 @@ internal static class Program
             || !HonorHnsdk.IsBasicTuningSupported
             || !PerformanceTuningController.Apply(values).Ok)
             throw new PrivilegedCommandException(PerformanceTuningController.FailureMessage);
+        return true;
+    }
+
+    private static bool SetCpuPowerLimits(string? value)
+    {
+        if (!TryParseCpuPowerLimits(value, out var serialized))
+            return false;
+
+        if (!ApplyCpuPowerLimitsCore(serialized))
+            return false;
+        HardwareSettings.CpuPowerTuningValues = serialized;
+        return true;
+    }
+
+    private static bool ApplyCpuPowerLimits(string? value)
+    {
+        if (!TryParseCpuPowerLimits(value, out var serialized))
+            return false;
+
+        return ApplyCpuPowerLimitsCore(serialized);
+    }
+
+    private static bool TryParseCpuPowerLimits(string? value, out string serialized)
+    {
+        serialized = string.Empty;
+        if (!PerformanceTuningProfile.TryLoad(out var profile) || profile is null
+            || !profile.TryParseCpuLimits(value, out var limits))
+            return false;
+        serialized = PerformanceTuningProfile.SerializeCpuLimits(limits);
+        return true;
+    }
+
+    private static bool ApplyCpuPowerLimitsCore(string serialized)
+    {
+        if (!PerformanceTuningProfile.TryLoad(out var profile) || profile is null
+            || !profile.TryParseCpuLimits(serialized, out var limits))
+            return false;
+
+        if (!CpuPowerLimitController.IsSupported()
+            || !CpuPowerLimitController.ApplyViaHelper(limits.Pl1, limits.Pl2, limits.Tau, limits.Tcc).Ok)
+            throw new PrivilegedCommandException(CpuPowerLimitController.FailureMessage);
         return true;
     }
 

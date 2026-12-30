@@ -86,6 +86,7 @@ internal sealed class BatteryPage : ControlPanelPage
     private readonly Dictionary<TuningParameter, FlatSlider> _tuningSliders = [];
     private readonly Dictionary<TuningParameter, Label> _tuningValues = [];
     private PerformanceTuningProfile? _tuningProfile;
+    private bool _tuningCpuOnly;
     private Button? _tuningApplyButton;
     private Button? _tuningResetButton;
     private Label? _tuningStatus;
@@ -158,7 +159,7 @@ internal sealed class BatteryPage : ControlPanelPage
 
         BuildPowerAlertsCard();
         BuildPerformanceCard();
-        if (PerformanceTuningController.IsSupported())
+        if (PerformanceTuningController.IsSupported() || CpuPowerLimitController.IsSupported())
             BuildPerformanceTuningCard();
         if (GpuModeController.IsSupported())
             BuildGpuModeCard();
@@ -916,25 +917,39 @@ internal sealed class BatteryPage : ControlPanelPage
     }
 
     /// <summary>
-    /// CPU/GPU power limits applied through HNSDK_SetBasicOptimizeItems. Every range and
-    /// every default is read from the installed HunterCampCustomMode.xml, selected by the
-    /// SDK's GPU capability flag; the card is absent when the SDK or the XML is missing.
+    /// CPU/GPU power limits from HunterCampCustomMode.xml. On custom-mode platforms all ten
+    /// fields go through HNSDK_SetBasicOptimizeItems; on platforms without that WMI packet
+    /// the four CPU limits (PL1/PL2/Tau/TCC) go through the granular MMIO setters instead.
     /// </summary>
     private void BuildPerformanceTuningCard()
     {
         if (!PerformanceTuningProfile.TryLoad(out var profile) || profile is null)
             return;
 
+        var fullTuning = HonorHnsdk.IsBasicTuningSupported;
+        if (!fullTuning && !CpuPowerLimitController.IsSupported())
+            return;
+        _tuningCpuOnly = !fullTuning;
+        var parameters = _tuningCpuOnly
+            ? PerformanceTuningProfile.CpuParameters
+            : PerformanceTuningProfile.Ordered;
+
         var section = CreateSection(
-            L.T("Настройка мощности", "Power limits", "功耗调节"),
-            L.T("Долгосрочные и краткосрочные лимиты ЦП и ГП. Диапазоны берутся из установленного HunterCamp.",
-                "Long and short term CPU/GPU power limits. Ranges come from the installed HunterCamp configuration.",
-                "调整处理器与显卡的功耗和温度上限，范围来自本机 HunterCamp 配置。"),
+            _tuningCpuOnly
+                ? L.T("Лимиты мощности ЦП", "CPU power limits", "CPU 功耗限制")
+                : L.T("Настройка мощности", "Power limits", "功耗调节"),
+            _tuningCpuOnly
+                ? L.T("Долгосрочные и кратковременные лимиты ЦП (PL1/PL2/Tau/TCC). Диапазоны берутся из установленного HunterCamp.",
+                    "Long- and short-term CPU limits (PL1/PL2/Tau/TCC). Ranges come from the installed HunterCamp configuration.",
+                    "调整 CPU 长时/短时功耗与温度墙，范围来自本机 HunterCamp 配置。")
+                : L.T("Долгосрочные и краткосрочные лимиты ЦП и ГП. Диапазоны берутся из установленного HunterCamp.",
+                    "Long and short term CPU/GPU power limits. Ranges come from the installed HunterCamp configuration.",
+                    "调整处理器与显卡的功耗和温度上限，范围来自本机 HunterCamp 配置。"),
             PanelIcon.Bolt);
 
         _tuningProfile = profile;
         var values = ResolveTuningValues(profile);
-        foreach (var parameter in PerformanceTuningProfile.Ordered)
+        foreach (var parameter in parameters)
         {
             var range = profile.Range(parameter);
             var unit = PerformanceTuningProfile.Unit(parameter);
@@ -985,6 +1000,14 @@ internal sealed class BatteryPage : ControlPanelPage
 
     private int[] ResolveTuningValues(PerformanceTuningProfile profile)
     {
+        if (_tuningCpuOnly)
+        {
+            if (HardwareSettings.CpuPowerTuningValues is { Length: > 0 } storedCpu
+                && profile.TryParseCpuValues(storedCpu, out var storedCpuValues))
+                return storedCpuValues;
+            return profile.ExpandCpuLimits(profile.InitialCpuLimits);
+        }
+
         if (HardwareSettings.PerformanceTuningValues is { Length: > 0 } stored
             && profile.TryParseValues(stored, out var storedValues))
             return storedValues;
@@ -1053,7 +1076,9 @@ internal sealed class BatteryPage : ControlPanelPage
         SetBusy(_tuningStatus, L.T("Применяется…", "Applying…", "正在应用…"));
         try
         {
-            var (outcome, error) = await PerformanceTuningController.ApplyAsync(_tuningProfile, values);
+            var (outcome, error) = _tuningCpuOnly
+                ? await CpuPowerLimitController.ApplyAsync(_tuningProfile, values)
+                : await PerformanceTuningController.ApplyAsync(_tuningProfile, values);
             if (IsDisposed)
                 return;
             if (outcome == HardwareApplyOutcome.Applied)
