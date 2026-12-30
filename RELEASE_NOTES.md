@@ -18,6 +18,14 @@ Changed:
 - **Port scope**: the firmware `OemWMIEvent` hotkey/camera/microphone-mute service and the 3D LUT (`IGCL`/AMD LUT) colour, screen-mode and natural-light pipelines are not part of the Rust rewrite yet, so those UI sections are hidden; battery-report Diagnostic Policy Service repair is available through `--enable-diagnostic-policy`. Application self-update now runs from Settings through GitHub Releases with SHA-256 verification, an `.old` backup and a UAC fallback.
 - `--set-power-unlock` also accepts the new mode names; new HNSDK controls are available as `--set-fan-level`, `--set-gpu-overclock`, `--set-cpu-power-limits` and `--set-performance-tuning`; the README (zh/en/ru) documents the new controls and limits.
 
+Fixed:
+
+- Staged CPU power-limit and GPU-mode helpers now receive `WebView2Loader.dll` alongside their executable on GNU builds, so CPU limits and graphics-mode queries work instead of failing with "helper returned no result".
+- Touchpad edge/corner gesture switches are re-applied to the firmware at startup (firmware resets them on reconnect/resume); previously the UI toggles showed on while brightness/volume gestures did nothing.
+- Fan noise environment modes are hidden when the model exposes HNSDK smart fan levels (newer firmware rejects the legacy `0x0C07` command); the fan-level card stays available.
+- "Bind current path" for the privileged task asks for elevation via UAC instead of failing with an access-denied task-scheduler error, and returns immediately when the task is already bound and ready.
+- The self-test report path wraps inside its card instead of being clipped.
+
 ## Honor MagicBook Helper 3.2.0
 
 Added:

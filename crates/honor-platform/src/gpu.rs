@@ -110,6 +110,20 @@ fn wait_child(child: &mut Child, timeout: Duration) -> Result<bool, String> {
     }
 }
 
+/// GNU builds import WebView2Loader.dll at process load; the staged helper is a
+/// copy of this exe, so the loader has to sit beside it too. MSVC builds link
+/// the loader statically and have no such file to copy.
+fn stage_runtime_loader(source: &Path, helper_dir: &Path) {
+    let Some(directory) = source.parent() else {
+        return;
+    };
+    let loader = directory.join("WebView2Loader.dll");
+    if loader.is_file() {
+        let destination = helper_dir.join("WebView2Loader.dll");
+        let _ = sync_file(&loader, &destination);
+    }
+}
+
 fn sync_file(source: &Path, destination: &Path) -> Result<(), String> {
     let source_meta = fs::metadata(source).map_err(|error| error.to_string())?;
     if let Ok(dest_meta) = fs::metadata(destination) {
@@ -841,6 +855,7 @@ pub fn stage_cpu_power_helper() -> Result<PathBuf, String> {
         .map_err(|error| format!("Could not stage the CPU power limit helper: {error}"))?;
     sync_file(&source, &helper)
         .map_err(|_| "Could not update the CPU power limit helper.".to_string())?;
+    stage_runtime_loader(&source, helper_dir);
     sync_file(&os2soc, &helper_dll).map_err(|_| {
         "Could not copy OS2SOCService.dll next to the CPU power limit helper.".to_string()
     })?;
@@ -1077,6 +1092,7 @@ pub fn stage_gpu_mode_helper() -> Result<PathBuf, String> {
         .map_err(|error| format!("Could not stage the graphics mode helper: {error}"))?;
     sync_file(&source, &helper)
         .map_err(|error| format!("Could not stage the graphics mode helper: {error}"))?;
+    stage_runtime_loader(&source, helper_dir);
     Ok(helper)
 }
 

@@ -93,7 +93,7 @@ fn compute_capabilities() -> Value {
         "lidOpenPowerOn": true,
         "performanceModes": true,
         "gpuMode": gpu_mode,
-        "fanNoise": true,
+        "fanNoise": !fan_level,
         "fanLevel": fan_level,
         "cpuLimits": cpu_limits,
         "gpuOverclock": gpu_overclock,
@@ -481,9 +481,18 @@ fn gpu_mode_cached() -> (String, Option<String>) {
     (current_out, pending_out)
 }
 
+static TASK_STATUS_CACHE: OnceLock<Mutex<Option<(serde_json::Value, Instant)>>> = OnceLock::new();
+
+fn invalidate_task_status_cache() {
+    if let Some(cache) = TASK_STATUS_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = None;
+        }
+    }
+}
+
 fn task_status_cached() -> Value {
-    static CACHE: OnceLock<Mutex<Option<(serde_json::Value, Instant)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let cache = TASK_STATUS_CACHE.get_or_init(|| Mutex::new(None));
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((value, at)) = guard.as_ref() {
         if at.elapsed() < Duration::from_secs(5) {
@@ -2118,8 +2127,27 @@ impl Backend {
                 Ok(ExecResult::Applied(None))
             }
             "settings.rebind_privileged_task" => {
-                match privileged::ensure_registered() {
-                    Ok(()) => Ok(ExecResult::Applied(None)),
+                use honor_platform::elevation::{run_elevated_and_wait, ElevationOutcome};
+                if privileged::inspect_task().state == PrivilegedTaskState::Ready {
+                    return Ok(ExecResult::Applied(None));
+                }
+                let exe = shell::current_exe_path().map_err(|error| error.to_string())?;
+                let args = vec!["--install-privileged-tasks".to_string()];
+                match run_elevated_and_wait(&exe, &args, Duration::from_secs(300)) {
+                    Ok(ElevationOutcome::Exited { exit_code: 0 }) => {
+                        privileged::invalidate_task_cache();
+                        invalidate_task_status_cache();
+                        Ok(ExecResult::Applied(None))
+                    }
+                    Ok(ElevationOutcome::Declined) => {
+                        Ok(ExecResult::Status("declined".to_string(), None))
+                    }
+                    Ok(ElevationOutcome::Exited { exit_code }) => Ok(ExecResult::failed(format!(
+                        "Could not register the privileged task (exit code {exit_code})."
+                    ))),
+                    Ok(ElevationOutcome::Timeout) => {
+                        Ok(ExecResult::failed("Registering the privileged task timed out."))
+                    }
                     Err(error) => Ok(ExecResult::failed(error.to_string())),
                 }
             }

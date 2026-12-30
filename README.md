@@ -202,7 +202,7 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 - **TurboX 软件侧调度**：停用或卸载电脑管家后，底层 BIOS/EC 与 Intel IPF/DTT 仍正常运行，但上层软件级场景省电策略会停止，详见[常见问题](#常见问题)。
 - **音频限制**：扬声器音效支持 Nahimic、HONOR Histen（联动 Awinic）、独立 Awinic 与 DTS:X Ultra（`DtsApo4Service` 本地 RPC），对部分正在播放的音频需重新开始播放才生效；麦克风拾音支持 Realtek、Senary（Elevoc 本地 RPC / 原生 `IPropertyStore`）与 ForteMedia（`FMAPOService` 本地 RPC）；通话降噪仅在检测到对应后端时显示，部分后端仍待更多机型验证。不支持的机型自动隐藏这些卡片。
 - **显卡模式**：仅在提供 `\\.\MNDevice` 的荣耀双显卡机型上显示；切换写入的是下次开机的目标模式，当前开机模式不变，重启后生效。该接口通过 `HnPerfPowerNexus.exe` 路径的辅助进程调用，程序会在本地数据目录暂存指向自身的链接/副本。集成显卡/混合模式下部分显示与护眼功能可能不可用。
-- **风扇噪音模式**：固件命令没有可用的回读方式，因此只保存本程序中的选择；部分机型可能拒绝该命令。
+- **风扇噪音模式**：固件命令没有可用的回读方式，因此只保存本程序中的选择；部分机型可能拒绝该命令。已在 HNSDK 报告支持智能风扇档位的机型上隐藏环境噪音模式，统一使用风扇档位（新版固件会拒绝 `0x0C07`）。
 - **风扇档位**：通过荣耀 HNSDK 的智能风扇档位（`HNSDK_AdjustSmartFan`）调节，档位数与默认档位来自本机 SDK 和 HunterCamp 配置；只在 SDK 报告支持档位时显示，选择保存在本程序设置中。
 - **GPU 超频**：只在检测到已安装的荣耀 HunterCamp 自带 `HNSDK.dll` 时显示；核心 0–200 MHz、显存 0–400 MHz 可调，默认值读取本机 `HunterCampCustomMode.xml`（通常为 +150 / +300 MHz），通过特权任务以管理员权限写入，重启或驱动重置后自动重新应用；不支持或未安装时自动隐藏。
 - **CPU 功耗限制**：通过荣耀 HNSDK 调节 CPU 长时/短时功耗（PL1/PL2）、PL2 持续时间（Tau）与温度墙（TCC），范围和默认值读取本机 `HunterCampCustomMode.xml`。HNSDK 需要可执行文件同目录下的 `OS2SOCService.dll`，程序会在本地数据目录暂存辅助进程和系统已安装的该 DLL 并在此执行写入，不打包第三方文件；仅在检测到相关 HNSDK 导出与已安装的 DLL 时显示。写入结果以 SDK 返回值为准，实际功耗仍受固件温控与供电策略约束。

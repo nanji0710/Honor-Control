@@ -24,6 +24,7 @@ pub fn start(show_panel: impl Fn() + Send + Sync + 'static) {
                 std::thread::sleep(std::time::Duration::from_secs(5));
                 continue;
             }
+            reapply_gestures();
             let callback_panel = show_panel.clone();
             let callbacks = TouchpadCallbacks::new(
                 move |event| match event {
@@ -68,6 +69,46 @@ pub fn start(show_panel: impl Fn() + Send + Sync + 'static) {
             }
         }
     });
+}
+
+/// Restores the saved edge/corner gesture switches in the touchpad firmware.
+/// The firmware can reset them on reconnect or resume, and defaults are on.
+pub fn reapply_gestures() {
+    use honor_core::settings::{touchpad_edge_gesture_key, TouchpadEdgeGesture};
+    let link = crate::devices::touchpad_link();
+    if !link.is_supported() {
+        return;
+    }
+    for gesture in [
+        TouchpadEdgeGesture::Brightness,
+        TouchpadEdgeGesture::Volume,
+        TouchpadEdgeGesture::ControlCenter,
+        TouchpadEdgeGesture::WindowCorners,
+    ] {
+        if !link.is_gesture_supported(gesture) {
+            continue;
+        }
+        let key = touchpad_edge_gesture_key(gesture);
+        let stored = crate::store::read_u32(&key).map(|value| value != 0);
+        let enabled = stored.unwrap_or(true);
+        log::info(&format!(
+            "Touchpad edge gesture {} = {} (0x{:02X})",
+            gesture.as_str(),
+            if enabled { "on" } else { "off" },
+            gesture.raw()
+        ));
+        match link.send(gesture.raw() as u8, u8::from(enabled)) {
+            Ok(()) => {
+                if stored.is_none() {
+                    crate::store::write_bool(&key, enabled);
+                }
+            }
+            Err(error) => log::error(&format!(
+                "Could not apply touchpad gesture {}: {error}",
+                gesture.as_str()
+            )),
+        }
+    }
 }
 
 fn apply_corner_action(corner: TouchpadWindowCorner) {

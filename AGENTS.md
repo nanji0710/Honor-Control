@@ -104,14 +104,14 @@
 - 结果等待不能短于最长耗时：普通写入 30 s，荣耀服务启停/电池报告/诊断策略等 120 s，任务 `ExecutionTimeLimit` 为 `PT5M`。任务启动后 15 s 内未取走不再回退 UAC：原子撤槽成功报未取走已取消，槽位已空返回 `Unconfirmed`（「可能仍在应用」，防写两次寄存器）；仅任务启动之前失败/未启动时回退 UAC。
 - 等结果用 `RegNotifyChangeKeyValue`，先注册通知再查结果，勿 sleep 轮询。托盘命令槽锁（`Local\HonorMagicBookHelper.CommandSlot`）只开托盘已创建的对象，特权任务不得重建高完整性互斥量。
 - 写入成功后用 `store::patch_snapshot` 回填刚写入的阈值/背光/性能模式等字段，保留快照其余值（防 EC 滞后回旧值）；不要改成无条件重读覆盖。
-- 固件事件 ≠ 固件动作：触控板 `0E` 只上报手势/按压，窗口动作须自实现（`honor-app/src/gestures.rs`）；不认识的 `0E` 字节至少记一行日志。硬件 `OemWMIEvent`（功能键、摄像头/麦克风静音）尚未移植，不要用钩子伪造 Fn 组合或假称接管。
+- 固件事件 ≠ 固件动作：触控板 `0E` 只上报手势/按压，窗口动作须自实现（`honor-app/src/gestures.rs`）；启动时必须把保存的手势开关重新写回固件（重连/唤醒会重置），不认识的 `0E` 字节至少记一行日志。硬件 `OemWMIEvent`（功能键、摄像头/麦克风静音）尚未移植，不要用钩子伪造 Fn 组合或假称接管。
 - 性能模式三态：`PerformanceMode` 是唯一编码/解析处；旧布尔键投影见不变量 9。Fn+P 仍不处理。
 - 显卡模式走 `\\.\MNDevice`（IOCTL `0x80002000`，输入 `{version=1, packed}`，输出 4 字节）：查询 `0x2B06`，设置 `0x3A06 | mode<<16`（0 集显 / 1 独显直连 / 2 混合，重启生效）。驱动只接受镜像路径以 `\HONOR\PCManager\HnPerfPowerNexus.exe` 结尾的进程，所以 `honor_platform::gpu` 在本地数据目录硬链接（跨卷时复制）自身并以 `--gpu-mode-helper` 运行，不得在主进程直接打开 MNDevice；待重启目标存 `GpuModePending`。
-- 风扇噪音模式：`0x0C07` 字节 2 写 mode-1（1 安静 / 2 常规 / 3 嘈杂）；固件无已验证的回读命令，选择存 `FanNoiseMode`。
+- 风扇噪音模式：`0x0C07` 字节 2 写 mode-1（1 安静 / 2 常规 / 3 嘈杂）；固件无已验证的回读命令，选择存 `FanNoiseMode`。新版游戏本固件会以 code 1 拒绝该命令，因此提供 HNSDK 风扇档位时隐藏噪音卡片（`fanNoise = !fanLevel`），不要继续显示必然失败的选项。
 - 荣耀 HNSDK：动态加载已安装的 HunterCamp `HNSDK.dll` 并调用 `HNSDK_Init(1)`，能力全部用 SDK 查询（不得按机型/型号写死）；普通权限写入失败时统一走特权任务（`--apply-fan-level` / `--apply-gpu-overclock` / `--apply-performance-tuning` / `--apply-cpu-power-limits`），不得把厂商 DLL 打包进仓库。
 - 风扇档位：仅当 `HNSDK_IsFanLevelEnable` 且有 `HNSDK_AdjustSmartFan` 时显示，档位范围 = `HNSDK_GetHunterSurpportFanLevel`（0..count-1，0 为自动），默认读 `HunterCampSmartFan.xml` 的 `FanLevelLast`，选择存 `FanLevel`。
 - GPU 超频：`HNSDK_SetGpuOverClockG/M` 的参数是 kHz（MHz × 1000），必须先 Init 且经特权任务写入；核心 0–200 / 显存 0–400 MHz，默认值读 `HunterCampCustomMode.xml` 的 `EVGAPrecision`/`VideoMemoryOverclocking`（缺省回退 150/300），偏移存 `GpuOverclockCoreOffset`/`GpuOverclockMemoryOffset` 并在启动时静默重应用。
-- CPU 功耗限制：全量 `HNSDK_SetBasicOptimizeItems` 仅用于自定义模式机型（`HNSDK_GetSupportMode()` bit11 且 bit4；仅 `IsHighPerformanceModAble`/`IsHunterModAble` 为真不代表可用）；本机 BIOS 对 `0x1703` 返回 238，故细粒度 CPU 设置走 `HNSDK_SetCPUPLx/SetTau/SetTcc`（返回 0 成功）。这些函数由 HNSDK 从**当前 exe 目录**加载 `OS2SOCService.dll`，故 `honor_platform::gpu` 暂存自身副本+系统已安装 DLL 并以 `--cpu-power-limits-helper` 运行；参数范围/默认值从 `HunterCampCustomMode.xml` 按 `HNSDK_Is5070TiGpu` 选 CPUBase/GPUBase 块解析。
+- CPU 功耗限制：全量 `HNSDK_SetBasicOptimizeItems` 仅用于自定义模式机型（`HNSDK_GetSupportMode()` bit11 且 bit4；仅 `IsHighPerformanceModAble`/`IsHunterModAble` 为真不代表可用）；本机 BIOS 对 `0x1703` 返回 238，故细粒度 CPU 设置走 `HNSDK_SetCPUPLx/SetTau/SetTcc`（返回 0 成功）。这些函数由 HNSDK 从**当前 exe 目录**加载 `OS2SOCService.dll`，故 `honor_platform::gpu` 暂存自身副本+系统已安装 DLL 并以 `--cpu-power-limits-helper` 运行（GNU 构建还必须把 exe 旁的 `WebView2Loader.dll` 一并放进 helper 目录，否则 helper 在加载阶段退出、不写结果文件；MSVC 静态链接时无此文件）；参数范围/默认值从 `HunterCampCustomMode.xml` 按 `HNSDK_Is5070TiGpu` 选 CPUBase/GPUBase 块解析。
 - 2026 新触控板（`VID_347D:7853`，如 `ACPI\BLTP785`）只有 33 字节厂商集合：手势子命令 `0x07`–`0x0A` 与旧款相同，按压灵敏度/振动子命令 `0x01`/`0x02` 不适用；`force_pad_feel_supported` 以报告长度 ≤ 9 区分旧 ForcePad。33 字节设备必须用 `HidD_SetOutputReport`（`WriteFile` 返回 87/`ERROR_INVALID_PARAMETER`），旧 9 字节设备继续用 `WriteFile`。
 - 需提权的一次性系统工具（如 `powercfg /batteryreport`、诊断策略服务修复）走特权任务，勿另开 UAC；特例：`drivers` 导入导出有意每次弹 UAC。
 - WMI 连接细节：`honor-platform::wmi` 的 worker 在 MTA 线程里必须调用 `CoInitializeSecurity`（默认认证级别 + Impersonate）、启用进程令牌已有特权，并用 `RPC_C_AUTHN_LEVEL_PKT_PRIVACY` 设置 `IWbemServices` 代理；缺少任一步时高完整性管理员任务也会在 `OemWMIfun` 收到拒绝访问。
