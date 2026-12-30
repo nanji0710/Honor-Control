@@ -9,13 +9,16 @@ use honor_core::performance::{
     self, GpuMode as CoreGpuMode, PerformanceMode, WindowsPowerMode,
 };
 use honor_core::settings::{
-    keys, AppLanguage, AppThemeMode, ControlPanelPlacement, FnLockMode as CoreFnLock,
-    KeyboardBacklightLevel as CoreBacklight, MicrophoneScene, AudioProfile,
+    keys, AppLanguage, AppThemeMode, ControlPanelPlacement, EyeCareColorMode, EyeCareColorSpace,
+    EyeCareTemperature, FnLockMode as CoreFnLock, KeyboardBacklightLevel as CoreBacklight,
+    MicrophoneScene, AudioProfile,
 };
 use honor_core::snapshot::HardwareSensorSnapshot;
 use honor_core::tiles;
 use honor_core::tuning::PerformanceTuningProfile;
-use honor_platform::gpu::{self, GpuMode, HnSdk};
+use honor_devices::color::{self, ColorError};
+use honor_devices::eyecare::{self, BrightnessRhythm, EyeCareToneController, RhythmTickOutcome};
+use honor_platform::gpu::{self, GpuMode};
 use honor_platform::privileged::{self, CommandOutcome, Elevation, PrivilegedTaskState};
 use honor_platform::shell;
 
@@ -71,21 +74,80 @@ pub fn capabilities_json() -> Value {
     caps
 }
 
+#[derive(Debug, Clone, Default)]
+struct HnProbe {
+    fan_level: bool,
+    cpu_limits: bool,
+    gpu_overclock: bool,
+    is_5070ti: bool,
+    resolved_path: Option<String>,
+}
+
+fn hnsdk_probe() -> HnProbe {
+    static PROBE: OnceLock<HnProbe> = OnceLock::new();
+    PROBE
+        .get_or_init(|| {
+            let cache_path = log::data_dir().join("hnsdk-probe.json");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let parse_probe = |value: &Value| -> Option<HnProbe> {
+                if value.get("version").and_then(Value::as_u64).unwrap_or(0) != 1 {
+                    return None;
+                }
+                Some(HnProbe {
+                    fan_level: value.get("fanLevel").and_then(Value::as_bool).unwrap_or(false),
+                    cpu_limits: value.get("cpuLimits").and_then(Value::as_bool).unwrap_or(false),
+                    gpu_overclock: value.get("gpuOverclock").and_then(Value::as_bool).unwrap_or(false),
+                    is_5070ti: value.get("is5070Ti").and_then(Value::as_bool).unwrap_or(false),
+                    resolved_path: value.get("resolvedPath").and_then(Value::as_str).map(str::to_string),
+                })
+            };
+            if let Ok(text) = std::fs::read_to_string(&cache_path) {
+                if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                    let checked = value.get("checkedAt").and_then(Value::as_u64).unwrap_or(0);
+                    if now.saturating_sub(checked) < 7 * 24 * 3600 {
+                        if let Some(probe) = parse_probe(&value) {
+                            return probe;
+                        }
+                    }
+                }
+            }
+            let exe = match std::env::current_exe() {
+                Ok(path) => path,
+                Err(_) => return HnProbe::default(),
+            };
+            let output = match std::process::Command::new(exe).arg("--probe-hnsdk").output() {
+                Ok(output) if output.status.success() => output,
+                _ => return HnProbe::default(),
+            };
+            let text = String::from_utf8_lossy(&output.stdout);
+            let Ok(mut value) = serde_json::from_str::<Value>(text.trim()) else {
+                return HnProbe::default();
+            };
+            value["version"] = json!(1);
+            value["checkedAt"] = json!(now);
+            let probe = parse_probe(&value).unwrap_or_default();
+            let _ = std::fs::create_dir_all(log::data_dir());
+            let _ = std::fs::write(&cache_path, value.to_string());
+            probe
+        })
+        .clone()
+}
+
 fn compute_capabilities() -> Value {
-    let sdk = HnSdk::load_candidates();
-    let fan_level = sdk
-        .as_ref()
-        .map(|sdk| sdk.is_fan_level_supported())
-        .unwrap_or(false);
-    let cpu_limits = sdk
-        .as_ref()
-        .map(|sdk| sdk.is_cpu_power_limit_supported())
-        .unwrap_or(false);
-    let gpu_overclock = sdk
-        .as_ref()
-        .map(|sdk| sdk.is_gpu_overclock_supported())
-        .unwrap_or(false);
+    let probe = hnsdk_probe();
+    let fan_level = probe.fan_level;
+    let cpu_limits = probe.cpu_limits;
+    let gpu_overclock = probe.gpu_overclock;
     let gpu_mode = gpu::is_gpu_mode_supported();
+    let wmi_events = crate::events::wmi_events_available();
+    let color_pipeline = color::is_color_pipeline_supported();
+    let color_modes = color_pipeline && color::is_color_space_available();
+    let screen_modes = color::is_screen_mode_supported();
+    let eye_care = eyecare::is_eye_care_supported();
+    let natural_light = eyecare::is_natural_light_supported();
     json!({
         "chargeLimit": true,
         "oneTimeCharge": true,
@@ -102,7 +164,7 @@ fn compute_capabilities() -> Value {
         "backlight": true,
         "backlightSchedule": true,
         "fnLock": true,
-        "hotkeys": false,
+        "hotkeys": wmi_events,
         "winKeyLock": true,
         "touchpad": false,
         "forcePad": false,
@@ -110,32 +172,19 @@ fn compute_capabilities() -> Value {
         "refreshRate": true,
         "keepAwake": true,
         "externalBrightness": true,
-        "colorModes": false,
-        "eyeCare": true,
-        "naturalLight": false,
-        "eyeCareSchedule": false,
-        "screenModes": false,
+        "colorModes": color_modes,
+        "eyeCare": eye_care,
+        "naturalLight": natural_light,
+        "eyeCareSchedule": eye_care,
+        "screenModes": screen_modes,
         "speaker": false,
         "microphone": false,
         "callNoise": false,
         "honorServices": true,
         "qianxin": true,
-        "hardwareHotkeys": false,
+        "hardwareHotkeys": wmi_events,
         "drivers": true,
     })
-}
-
-pub fn pages_json() -> Value {
-    json!([
-        { "id": "overview", "title": "Overview", "enabled": true },
-        { "id": "power", "title": "Battery & performance", "enabled": true },
-        { "id": "keyboard", "title": "Keyboard & touch", "enabled": true },
-        { "id": "display", "title": "Display & eye care", "enabled": true },
-        { "id": "audio", "title": "Audio", "enabled": true },
-        { "id": "services", "title": "HONOR services", "enabled": true },
-        { "id": "settings", "title": "Settings", "enabled": true },
-        { "id": "drivers", "title": "Drivers & BIOS", "enabled": true },
-    ])
 }
 
 fn locale_from_language(language: Option<AppLanguage>) -> &'static str {
@@ -214,30 +263,6 @@ fn parse_ui_placement(value: &str) -> Option<ControlPanelPlacement> {
     }
 }
 
-pub fn bootstrap_json() -> Value {
-    let preferences = prefs::read_preferences();
-    let language = store::read_enum::<AppLanguage>(keys::INTERFACE_LANGUAGE);
-    json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "locale": locale_from_language(language),
-        "theme": ui_theme_name(preferences.theme_mode()),
-        "resolvedTheme": if matches!(preferences.theme_mode(), AppThemeMode::Light) { "light" } else { "dark" },
-        "placement": ui_placement_name(
-            ControlPanelPlacement::parse(&preferences.placement)
-                .unwrap_or(ControlPanelPlacement::Docked)
-        ),
-        "topmost": preferences.topmost,
-        "prefs": preferences,
-        "capabilities": capabilities_json(),
-        "pages": pages_json(),
-    })
-}
-
-impl prefs::Preferences {
-    pub fn theme_mode(&self) -> AppThemeMode {
-        AppThemeMode::parse(&self.theme).unwrap_or(AppThemeMode::System)
-    }
-}
 
 // ---------------------------------------------------------------------------
 // State assembly
@@ -380,8 +405,7 @@ fn gpu_overclock_defaults() -> (i32, i32) {
 }
 
 fn tuning_profile() -> Option<PerformanceTuningProfile> {
-    let sdk = HnSdk::load_candidates()?;
-    let is_5070ti = sdk.is_5070ti_gpu();
+    let is_5070ti = hnsdk_probe().is_5070ti;
     for path in tuning_paths() {
         let Ok(xml) = std::fs::read_to_string(&path) else {
             continue;
@@ -402,8 +426,16 @@ fn tuning_paths() -> Vec<std::path::PathBuf> {
                 .join("HunterCampCustomMode.xml"),
         );
     }
-    if let Some(sdk) = HnSdk::load_candidates() {
-        if let Some(directory) = sdk.resolved_path().parent() {
+    if let Some(path) = hnsdk_probe()
+        .resolved_path
+        .or_else(|| {
+            gpu::hnsdk_candidate_paths_default()
+                .into_iter()
+                .find(|path| path.is_file())
+                .map(|path| path.to_string_lossy().to_string())
+        })
+    {
+        if let Some(directory) = std::path::Path::new(&path).parent() {
             paths.push(directory.join("Xml").join("HunterCampCustomMode.xml"));
         }
     }
@@ -541,12 +573,12 @@ fn run_self_test() -> Value {
         lines.push(format!("[{}] {name}: {detail}", if ok { "OK" } else { "MISSING" }));
     };
 
-    let sdk = HnSdk::load_candidates();
+    let hnsdk = hnsdk_probe();
     check(
         "HONOR HNSDK",
-        sdk.is_some(),
-        sdk.as_ref()
-            .map(|sdk| sdk.resolved_path().to_string_lossy().to_string())
+        hnsdk.resolved_path.is_some(),
+        hnsdk
+            .resolved_path
             .unwrap_or_else(|| "not installed".to_string()),
     );
     let task = privileged::inspect_task();
@@ -771,7 +803,7 @@ fn device_json(snapshot: &HardwareSensorSnapshot, fresh: bool, sys: &system::Sys
             "memory": oc_memory,
         },
         "windowsPowerMode": system::active_windows_power_mode().as_str(),
-        "powerAutoSwitch": store::bool_default_false(keys::REFRESH_RATE_SWITCH),
+        "powerAutoSwitch": store::bool_default_false(keys::WINDOWS_POWER_MODE_AUTO_SWITCH),
         "powerAcMode": store::read_enum::<WindowsPowerMode>(keys::WINDOWS_POWER_MODE_ON_AC)
             .unwrap_or(WindowsPowerMode::Balanced).as_str(),
         "powerBatteryMode": store::read_enum::<WindowsPowerMode>(keys::WINDOWS_POWER_MODE_ON_BATTERY)
@@ -787,8 +819,45 @@ fn device_json(snapshot: &HardwareSensorSnapshot, fresh: bool, sys: &system::Sys
     })
 }
 
+fn read_gpu_sensors_via_helper() -> Option<honor_platform::gpu::GpuSensorValues> {
+    let exe = std::env::current_exe().ok()?;
+    let output = std::process::Command::new(exe)
+        .arg("--read-gpu-sensors")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let value: Value = serde_json::from_str(text.trim()).ok()?;
+    Some(honor_platform::gpu::GpuSensorValues {
+        memory_used_bytes: value.get("memoryUsedBytes").and_then(Value::as_u64),
+        memory_total_bytes: value.get("memoryTotalBytes").and_then(Value::as_u64),
+        temperature_c: value.get("temperatureC").and_then(Value::as_i64).map(|v| v as i32),
+        utilization_percent: value.get("utilizationPercent").and_then(Value::as_i64).map(|v| v as i32),
+        power_watts: value.get("powerWatts").and_then(Value::as_f64),
+    })
+}
+
+fn gpu_sensors_cached() -> honor_platform::gpu::GpuSensorValues {
+    static CACHE: OnceLock<Mutex<Option<(honor_platform::gpu::GpuSensorValues, Instant)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((value, at)) = guard.as_ref() {
+            if at.elapsed() < Duration::from_millis(1800) {
+                return *value;
+            }
+        }
+    }
+    let value = read_gpu_sensors_via_helper().unwrap_or_default();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((value, Instant::now()));
+    }
+    value
+}
+
 fn system_json(sys: &system::SystemReadings) -> Value {
-    let gpu = gpu::read_gpu_sensors();
+    let gpu = gpu_sensors_cached();
     let (down, up) = system::read_network_rates();
     json!({
         "cpuLoadPercent": sys.cpu_load_percent,
@@ -806,18 +875,421 @@ fn system_json(sys: &system::SystemReadings) -> Value {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Eye-care and colour coordination
+// ---------------------------------------------------------------------------
+
+static TONE_CONTROLLER: OnceLock<EyeCareToneController> = OnceLock::new();
+static LAST_COLOR_PIPELINE: OnceLock<Mutex<Option<(EyeCareColorSpace, EyeCareColorMode)>>> =
+    OnceLock::new();
+static NATURAL_LIGHT_RHYTHM: OnceLock<Mutex<BrightnessRhythm>> = OnceLock::new();
+static EYE_CARE_LAST_HOUR: OnceLock<Mutex<Option<i32>>> = OnceLock::new();
+static DISPLAY_CACHE: OnceLock<Mutex<Option<(Value, Instant)>>> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EyeCareScheduleMode {
+    Off,
+    Sun,
+    Custom,
+}
+
+impl EyeCareScheduleMode {
+    const SUN_ON_HOUR: u8 = 19;
+    const SUN_OFF_HOUR: u8 = 7;
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Sun => "sun",
+            Self::Custom => "custom",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "sun" => Some(Self::Sun),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
+/// Resolves the stored schedule subtype. Older builds only know the enabled
+/// boolean, so an absent mode key maps an enabled schedule to `custom`.
+fn resolve_schedule_mode(stored_mode: Option<&str>, legacy_enabled: bool) -> EyeCareScheduleMode {
+    match stored_mode.and_then(EyeCareScheduleMode::parse) {
+        Some(mode) => mode,
+        None if legacy_enabled => EyeCareScheduleMode::Custom,
+        None => EyeCareScheduleMode::Off,
+    }
+}
+
+fn stored_eye_care_schedule_mode() -> EyeCareScheduleMode {
+    let stored = store::read_string(keys::EYE_CARE_SCHEDULE_MODE);
+    let enabled = store::bool_default_false(keys::EYE_CARE_SCHEDULE_ENABLED);
+    resolve_schedule_mode(stored.as_deref(), enabled)
+}
+
+fn schedule_hours_for(
+    mode: EyeCareScheduleMode,
+    stored_on: Option<u32>,
+    stored_off: Option<u32>,
+) -> (u8, u8) {
+    match mode {
+        EyeCareScheduleMode::Sun => (
+            EyeCareScheduleMode::SUN_ON_HOUR,
+            EyeCareScheduleMode::SUN_OFF_HOUR,
+        ),
+        _ => (
+            stored_on.unwrap_or(19).min(23) as u8,
+            stored_off.unwrap_or(7).min(23) as u8,
+        ),
+    }
+}
+
+fn eye_care_schedule_hours(mode: EyeCareScheduleMode) -> (u8, u8) {
+    schedule_hours_for(
+        mode,
+        store::read_u32(keys::EYE_CARE_ON_HOUR),
+        store::read_u32(keys::EYE_CARE_OFF_HOUR),
+    )
+}
+
+fn write_eye_care_schedule(mode: EyeCareScheduleMode, start: Option<u8>, end: Option<u8>) {
+    // Keep the old boolean and hour values in sync so the C# build still
+    // sees a working schedule after a downgrade.
+    store::write_bool(
+        keys::EYE_CARE_SCHEDULE_ENABLED,
+        mode != EyeCareScheduleMode::Off,
+    );
+    store::write_string(keys::EYE_CARE_SCHEDULE_MODE, mode.as_str());
+    match mode {
+        EyeCareScheduleMode::Sun => {
+            store::write_u32(
+                keys::EYE_CARE_ON_HOUR,
+                u32::from(EyeCareScheduleMode::SUN_ON_HOUR),
+            );
+            store::write_u32(
+                keys::EYE_CARE_OFF_HOUR,
+                u32::from(EyeCareScheduleMode::SUN_OFF_HOUR),
+            );
+        }
+        EyeCareScheduleMode::Custom => {
+            if let Some(hour) = start {
+                store::write_u32(keys::EYE_CARE_ON_HOUR, u32::from(hour));
+            }
+            if let Some(hour) = end {
+                store::write_u32(keys::EYE_CARE_OFF_HOUR, u32::from(hour));
+            }
+        }
+        EyeCareScheduleMode::Off => {}
+    }
+}
+
+fn stored_color_space() -> EyeCareColorSpace {
+    store::read_enum::<EyeCareColorSpace>(keys::EYE_CARE_COLOR_SPACE)
+        .unwrap_or(EyeCareColorSpace::Native)
+}
+
+fn stored_color_mode() -> EyeCareColorMode {
+    store::read_enum::<EyeCareColorMode>(keys::EYE_CARE_COLOR_MODE)
+        .unwrap_or(EyeCareColorMode::Off)
+}
+
+fn color_space_ui_id(space: EyeCareColorSpace) -> &'static str {
+    match space {
+        EyeCareColorSpace::Native => "native",
+        EyeCareColorSpace::Srgb => "srgb",
+        EyeCareColorSpace::P3 => "p3",
+        EyeCareColorSpace::CinemaD65 => "cinema_d65",
+        EyeCareColorSpace::CinemaDci => "cinema_dci",
+        EyeCareColorSpace::GraphicDesign => "graphic_design",
+        EyeCareColorSpace::Hdtv => "hdtv",
+        EyeCareColorSpace::Sdtv => "sdtv",
+        EyeCareColorSpace::Sdtv9300 => "sdtv_9300",
+        EyeCareColorSpace::SdtvPal => "sdtv_pal",
+        EyeCareColorSpace::PhotographyPrinting => "photo_print",
+        EyeCareColorSpace::GamePro => "game_pro",
+        EyeCareColorSpace::MagicP3 => "magic_p3",
+        EyeCareColorSpace::MagicVivid => "magic_vivid",
+    }
+}
+
+fn color_space_from_ui_id(id: &str) -> Option<EyeCareColorSpace> {
+    match id.trim().to_ascii_lowercase().as_str() {
+        "native" => Some(EyeCareColorSpace::Native),
+        "srgb" => Some(EyeCareColorSpace::Srgb),
+        "p3" => Some(EyeCareColorSpace::P3),
+        "cinema_d65" => Some(EyeCareColorSpace::CinemaD65),
+        "cinema_dci" => Some(EyeCareColorSpace::CinemaDci),
+        "graphic_design" => Some(EyeCareColorSpace::GraphicDesign),
+        "hdtv" => Some(EyeCareColorSpace::Hdtv),
+        "sdtv" => Some(EyeCareColorSpace::Sdtv),
+        "sdtv_9300" => Some(EyeCareColorSpace::Sdtv9300),
+        "sdtv_pal" => Some(EyeCareColorSpace::SdtvPal),
+        "photo_print" => Some(EyeCareColorSpace::PhotographyPrinting),
+        "game_pro" => Some(EyeCareColorSpace::GamePro),
+        "magic_p3" => Some(EyeCareColorSpace::MagicP3),
+        "magic_vivid" => Some(EyeCareColorSpace::MagicVivid),
+        _ => EyeCareColorSpace::parse(id),
+    }
+}
+
+fn tone_controller() -> &'static EyeCareToneController {
+    TONE_CONTROLLER.get_or_init(EyeCareToneController::new)
+}
+
+fn last_color_pipeline() -> &'static Mutex<Option<(EyeCareColorSpace, EyeCareColorMode)>> {
+    LAST_COLOR_PIPELINE.get_or_init(|| Mutex::new(None))
+}
+
+fn set_last_color_pipeline(value: Option<(EyeCareColorSpace, EyeCareColorMode)>) {
+    let mut guard = last_color_pipeline()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = value;
+}
+
+fn eye_care_schedule_state() -> (bool, bool, i32, i32, i32, EyeCareScheduleMode) {
+    let enabled = store::bool_default_false(keys::EYE_CARE_ENABLED);
+    let schedule_enabled = store::bool_default_false(keys::EYE_CARE_SCHEDULE_ENABLED);
+    let mode = stored_eye_care_schedule_mode();
+    let (on, off) = eye_care_schedule_hours(mode);
+    let hour = color::local_hour();
+    let wants = eyecare::eye_care_wants_effect(
+        enabled,
+        schedule_enabled,
+        hour,
+        i32::from(on),
+        i32::from(off),
+    );
+    (
+        wants,
+        schedule_enabled,
+        hour,
+        i32::from(on),
+        i32::from(off),
+        mode,
+    )
+}
+
+fn sync_eye_care_tone(force: bool) -> Result<bool, ColorError> {
+    let (wants, _, _, _, _, _) = eye_care_schedule_state();
+    let temperature = store::read_enum::<EyeCareTemperature>(keys::EYE_CARE_TEMPERATURE)
+        .unwrap_or(EyeCareTemperature::Standard);
+    let want_comfort = stored_color_mode() == EyeCareColorMode::Comfort;
+    tone_controller().sync(wants, temperature, want_comfort, force)
+}
+
+fn sync_color_pipeline(force: bool) -> Result<(), ColorError> {
+    let space = stored_color_space();
+    let mode = stored_color_mode();
+    let current = (space, mode);
+    if !force {
+        let cached = *last_color_pipeline()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cached == Some(current) {
+            return Ok(());
+        }
+    }
+    let result = if space == EyeCareColorSpace::Native && mode == EyeCareColorMode::Off {
+        if color::is_color_pipeline_supported() || color::has_color_pipeline_backup() {
+            color::restore_native_color_pipeline()
+        } else {
+            Ok(())
+        }
+    } else if !color::is_color_pipeline_supported() {
+        Err(ColorError::Unavailable)
+    } else {
+        color::apply_color_pipeline(space, mode).map(|_| ())
+    };
+    match result {
+        Ok(()) => {
+            set_last_color_pipeline(Some(current));
+            Ok(())
+        }
+        Err(error) => {
+            set_last_color_pipeline(None);
+            Err(error)
+        }
+    }
+}
+
+fn sync_eye_care_and_color(force: bool) -> Result<(), String> {
+    let color_error = if color::is_color_pipeline_supported() || color::has_color_pipeline_backup()
+    {
+        sync_color_pipeline(force)
+            .err()
+            .map(|error| error.to_string())
+    } else {
+        None
+    };
+    let tone_error = match sync_eye_care_tone(force) {
+        Ok(_) => None,
+        Err(error) => Some(error.to_string()),
+    };
+    match (color_error, tone_error) {
+        (Some(color_error), Some(tone_error)) => {
+            Err(format!("{color_error}; eye comfort: {tone_error}"))
+        }
+        (Some(error), None) | (None, Some(error)) => Err(error),
+        (None, None) => Ok(()),
+    }
+}
+
+fn monotonic_ms() -> i64 {
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount64() as i64 }
+}
+
+fn stop_natural_light_rhythm() {
+    if let Some(mutex) = NATURAL_LIGHT_RHYTHM.get() {
+        let mut rhythm = mutex
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if rhythm.is_active() {
+            rhythm.stop();
+        }
+    }
+}
+
+fn sync_natural_light_rhythm(start: bool, force_read: bool) {
+    let enabled = store::bool_default_false(keys::EYE_CARE_NATURAL_LIGHT);
+    let mutex = NATURAL_LIGHT_RHYTHM.get_or_init(|| Mutex::new(BrightnessRhythm::new()));
+    let mut rhythm = mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !enabled || !eyecare::is_natural_light_supported() {
+        if rhythm.is_active() {
+            rhythm.stop();
+        }
+        return;
+    }
+    let now = monotonic_ms();
+    if force_read && rhythm.is_active() {
+        rhythm.stop();
+    }
+    if start || !rhythm.is_active() {
+        if !rhythm.start(now) {
+            log::error(
+                "Could not start the natural-light brightness rhythm: the display brightness is unavailable.",
+            );
+            return;
+        }
+    }
+    let tick = rhythm.tick_system(now);
+    match tick.outcome {
+        RhythmTickOutcome::ReadFailed => {
+            log::error("The natural-light brightness rhythm could not read the display brightness.");
+        }
+        RhythmTickOutcome::WriteFailed => {
+            log::error("The display rejected a natural-light brightness adjustment.");
+        }
+        _ => {}
+    }
+}
+
+fn invalidate_eye_care_hour_cache() {
+    if let Some(cache) = EYE_CARE_LAST_HOUR.get() {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = None;
+    }
+}
+
+/// Refreshes schedule-driven eye-care/colour state and the natural-light
+/// brightness rhythm. Called by the background poller every ten seconds.
+#[allow(dead_code)] // Wired by the app poller alongside the other scheduled checks.
+pub fn check_eye_care_schedule() {
+    let hour = color::local_hour();
+    let changed = {
+        let cache = EYE_CARE_LAST_HOUR.get_or_init(|| Mutex::new(None));
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *guard == Some(hour) {
+            false
+        } else {
+            *guard = Some(hour);
+            true
+        }
+    };
+    if changed {
+        let has_color_setting = stored_color_space() != EyeCareColorSpace::Native
+            || stored_color_mode() != EyeCareColorMode::Off;
+        let relevant = store::bool_default_false(keys::EYE_CARE_ENABLED)
+            || has_color_setting
+            || color::has_color_pipeline_backup()
+            || color::has_one_d_lut_backup();
+        if relevant {
+            if stored_color_mode() == EyeCareColorMode::Ebook {
+                // The e-book matrix changes at 06:00/12:00/18:00; drop the
+                // cache so the LUT is rebuilt for the new hour block.
+                set_last_color_pipeline(None);
+            }
+            if let Err(error) = sync_eye_care_and_color(false) {
+                log::error(&format!("Eye-care schedule sync failed: {error}"));
+            }
+        }
+    }
+    sync_natural_light_rhythm(false, false);
+}
+
+/// Restores the driver colour pipeline and eye-care tone backends on clean exit.
+#[allow(dead_code)] // Wired by the app exit path.
+pub fn shutdown_eye_care() {
+    stop_natural_light_rhythm();
+    if color::is_color_pipeline_supported() || color::has_color_pipeline_backup() {
+        match color::restore_native_color_pipeline() {
+            Ok(()) => {
+                set_last_color_pipeline(Some((
+                    EyeCareColorSpace::Native,
+                    EyeCareColorMode::Off,
+                )));
+            }
+            Err(error) => log::error(&format!(
+                "Could not restore the native colour pipeline on exit: {error}"
+            )),
+        }
+    }
+    if let Err(error) = tone_controller().restore() {
+        log::error(&format!(
+            "Could not restore the eye-care display tone on exit: {error}"
+        ));
+    }
+}
+
+fn restore_eye_care_startup() {
+    let mode = stored_color_mode();
+    let (wants_effect, _, _, _, _, _) = eye_care_schedule_state();
+    if !wants_effect && mode != EyeCareColorMode::Comfort && color::has_one_d_lut_backup() {
+        if !color::restore_one_d_lut_native() {
+            log::error("Could not restore the leftover 1D LUT on startup.");
+        }
+    }
+    if let Err(error) = sync_eye_care_and_color(true) {
+        log::error(&format!(
+            "Could not apply eye-care settings on startup: {error}"
+        ));
+    }
+    if store::bool_default_false(keys::EYE_CARE_NATURAL_LIGHT) {
+        sync_natural_light_rhythm(true, false);
+    }
+}
+
 fn eye_care_json() -> Value {
     let enabled = store::bool_default_false(keys::EYE_CARE_ENABLED);
-    let temperature = store::read_enum::<honor_core::settings::EyeCareTemperature>(keys::EYE_CARE_TEMPERATURE)
-        .unwrap_or(honor_core::settings::EyeCareTemperature::Standard);
+    let temperature = store::read_enum::<EyeCareTemperature>(keys::EYE_CARE_TEMPERATURE)
+        .unwrap_or(EyeCareTemperature::Standard);
     let natural_light = store::bool_default_false(keys::EYE_CARE_NATURAL_LIGHT);
-    let schedule_enabled = store::bool_default_false(keys::EYE_CARE_SCHEDULE_ENABLED);
-    let on_hour = store::read_u32(keys::EYE_CARE_ON_HOUR).unwrap_or(19).min(23);
-    let off_hour = store::read_u32(keys::EYE_CARE_OFF_HOUR).unwrap_or(7).min(23);
+    let schedule_mode = stored_eye_care_schedule_mode();
+    let (on_hour, off_hour) = eye_care_schedule_hours(schedule_mode);
     let temperature_value = match temperature {
-        honor_core::settings::EyeCareTemperature::Cool => 30,
-        honor_core::settings::EyeCareTemperature::Standard => 50,
-        honor_core::settings::EyeCareTemperature::Warm => 75,
+        EyeCareTemperature::Cool => 30,
+        EyeCareTemperature::Standard => 50,
+        EyeCareTemperature::Warm => 75,
     };
     json!({
         "enabled": enabled,
@@ -825,16 +1297,24 @@ fn eye_care_json() -> Value {
         "preset": temperature.as_str(),
         "naturalLight": natural_light,
         "schedule": {
-            "mode": if schedule_enabled { "custom" } else { "off" },
-            "start": format_hour(on_hour as u8),
-            "end": format_hour(off_hour as u8),
+            "mode": schedule_mode.as_str(),
+            "start": format_hour(on_hour),
+            "end": format_hour(off_hour),
         },
     })
 }
 
+fn invalidate_display_cache() {
+    if let Some(cache) = DISPLAY_CACHE.get() {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = None;
+    }
+}
+
 fn display_json() -> Value {
-    static CACHE: OnceLock<Mutex<Option<(Value, Instant)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let cache = DISPLAY_CACHE.get_or_init(|| Mutex::new(None));
     if let Ok(guard) = cache.lock() {
         if let Some((value, at)) = guard.as_ref() {
             if at.elapsed() < Duration::from_secs(2) {
@@ -889,8 +1369,13 @@ fn display_json() -> Value {
         .collect();
 
     let eye_care = eye_care_json();
-    let mode_name = store::read_enum::<honor_core::settings::EyeCareColorMode>(keys::EYE_CARE_COLOR_MODE)
-        .unwrap_or(honor_core::settings::EyeCareColorMode::Off);
+    let color_modes_available: Vec<Value> = color::available_color_spaces()
+        .into_iter()
+        .map(|space| Value::String(color_space_ui_id(space).to_string()))
+        .collect();
+    let color_mode = color_space_ui_id(stored_color_space());
+    let color_profile_missing = !honor_devices::display::is_color_profile_available();
+    let screen_mode = stored_color_mode();
 
     let value = json!({
         "currentRate": current_rate,
@@ -909,12 +1394,12 @@ fn display_json() -> Value {
         },
         "externalMonitors": monitors,
         "externalSync": store::bool_default_false(keys::EXTERNAL_BRIGHTNESS_SYNC),
-        "colorModesAvailable": [],
-        "colorMode": "native",
-        "colorProfileMissing": false,
+        "colorModesAvailable": color_modes_available,
+        "colorMode": color_mode,
+        "colorProfileMissing": color_profile_missing,
         "hdrEnabled": honor_devices::display::is_advanced_color_enabled(),
         "eyeCare": eye_care,
-        "screenMode": mode_name.as_str(),
+        "screenMode": screen_mode.as_str(),
     });
     if let Ok(mut guard) = cache.lock() {
         *guard = Some((value.clone(), Instant::now()));
@@ -1132,38 +1617,6 @@ fn run_task(argument: &str, value: &str, long: bool) -> (String, Option<String>)
     outcome_to_status(outcome)
 }
 
-fn eye_care_gains(
-    preset: honor_core::settings::EyeCareTemperature,
-) -> (f64, f64, f64) {
-    match preset {
-        honor_core::settings::EyeCareTemperature::Cool => (1.0, 1.0, 0.96850),
-        honor_core::settings::EyeCareTemperature::Warm => (1.0, 1.0, 0.81900),
-        honor_core::settings::EyeCareTemperature::Standard => (1.0, 1.0, 0.91024),
-    }
-}
-
-fn apply_eye_care_to_display() -> Result<ExecResult, String> {
-    let enabled = store::bool_default_false(keys::EYE_CARE_ENABLED);
-    if !enabled {
-        let _ = honor_devices::display::restore_gamma_ramp();
-        return Ok(ExecResult::Applied(None));
-    }
-    let preset = store::read_enum::<honor_core::settings::EyeCareTemperature>(
-        keys::EYE_CARE_TEMPERATURE,
-    )
-    .unwrap_or(honor_core::settings::EyeCareTemperature::Standard);
-    let (red, green, blue) = eye_care_gains(preset);
-    let curve = honor_devices::display::build_gamma_curve(red, green, blue);
-    let result = honor_devices::display::apply_gamma_ramp(&curve);
-    if result.outcome == honor_devices::display::GammaRampOutcome::Applied {
-        Ok(ExecResult::Applied(None))
-    } else {
-        Ok(ExecResult::failed(
-            "The display driver did not accept the eye-care colour curve.",
-        ))
-    }
-}
-
 /// Applies the keyboard backlight schedule at the hour boundaries.
 pub fn check_backlight_schedule() {
     static LAST_MODE: OnceLock<Mutex<Option<&'static str>>> = OnceLock::new();
@@ -1259,9 +1712,7 @@ pub fn restore_startup_settings() {
             );
         });
     }
-    if store::bool_default_false(keys::EYE_CARE_ENABLED) {
-        let _ = apply_eye_care_to_display();
-    }
+    restore_eye_care_startup();
     if store::bool_default_false(keys::REFRESH_RATE_SWITCH) {
         apply_refresh_policy_if_enabled();
     }
@@ -1458,20 +1909,58 @@ impl Backend {
             "power.set_performance_mode" => {
                 let text = value_string(value).ok_or("Invalid performance mode.")?;
                 let mode = PerformanceMode::parse(&text).ok_or("Invalid performance mode.")?;
+                if mode != PerformanceMode::Smart {
+                    let power = system::read_power_status();
+                    if let Some(reason) = performance::performance_block_reason(
+                        power.ac_online,
+                        power.battery_percent,
+                    ) {
+                        return Ok(ExecResult::failed(match reason {
+                            performance::PerformanceBlockReason::AcPowerRequired => {
+                                "Performance mode requires AC power."
+                            }
+                            performance::PerformanceBlockReason::BatteryBelowMinimum => {
+                                "Battery must be at least 20% for performance mode."
+                            }
+                        }));
+                    }
+                }
                 let payload = match mode {
                     PerformanceMode::Smart => "Smart",
                     PerformanceMode::Performance => "Performance",
                     PerformanceMode::Hunter => "Hunter",
                 };
+                let was_smart = stored_performance_mode() == PerformanceMode::Smart;
+                let remember = mode != PerformanceMode::Smart && was_smart;
+                if remember {
+                    crate::background::remember_current_before_performance();
+                }
                 let result = run_task("--apply-power-unlock", payload, false);
                 if result.0 == "applied" {
-                    let (performance, hunter) = mode.flags();
-                    store::write_bool(keys::PERFORMANCE_MODE_ACTIVE, performance);
-                    store::write_bool(keys::HUNTER_MODE_ACTIVE, hunter);
+                    let (performance_active, hunter_active) = mode.flags();
+                    store::write_bool(keys::PERFORMANCE_MODE_ACTIVE, performance_active);
+                    store::write_bool(keys::HUNTER_MODE_ACTIVE, hunter_active);
                     store::write_optional_bool(
                         keys::PREFERRED_PERFORMANCE_MODE,
                         Some(mode == PerformanceMode::Performance),
                     );
+                    store::patch_snapshot(|snapshot| {
+                        snapshot.performance_mode = Some(i32::from(mode.raw()));
+                    });
+                    if !crate::background::sync_for_performance_mode(
+                        mode != PerformanceMode::Smart,
+                        "manual",
+                    ) {
+                        // The BIOS mode is already confirmed; keep it and let
+                        // the UI show that the overlay could not be applied.
+                        return Ok(ExecResult::Applied(Some(
+                            "Could not apply the power mode.".to_string(),
+                        )));
+                    }
+                } else if remember && result.0 != "unconfirmed" {
+                    // The remote write did not start; drop the snapshot saved
+                    // for a transition that never happened.
+                    store::delete_value(keys::WINDOWS_POWER_MODE_BEFORE_PERFORMANCE);
                 }
                 Ok(ExecResult::from_task(result))
             }
@@ -1917,69 +2406,158 @@ impl Backend {
             "eyecare.set_enabled" => {
                 let enabled = value_bool(value).ok_or("Invalid value.")?;
                 store::write_bool(keys::EYE_CARE_ENABLED, enabled);
-                apply_eye_care_to_display()
+                invalidate_display_cache();
+                match sync_eye_care_tone(true) {
+                    Ok(_) => Ok(ExecResult::Applied(None)),
+                    Err(error) => Ok(ExecResult::failed(error.to_string())),
+                }
             }
             "eyecare.set_temperature" => {
                 let raw = value_i64(value).ok_or("Invalid temperature.")?;
                 let preset = if raw <= 40 {
-                    honor_core::settings::EyeCareTemperature::Cool
+                    EyeCareTemperature::Cool
                 } else if raw >= 70 {
-                    honor_core::settings::EyeCareTemperature::Warm
+                    EyeCareTemperature::Warm
                 } else {
-                    honor_core::settings::EyeCareTemperature::Standard
+                    EyeCareTemperature::Standard
                 };
                 store::write_enum(keys::EYE_CARE_TEMPERATURE, preset);
-                if store::bool_default_false(keys::EYE_CARE_ENABLED) {
-                    apply_eye_care_to_display()
-                } else {
-                    Ok(ExecResult::Applied(None))
+                invalidate_display_cache();
+                if !store::bool_default_false(keys::EYE_CARE_ENABLED) {
+                    return Ok(ExecResult::Applied(None));
+                }
+                match sync_eye_care_tone(true) {
+                    Ok(_) => Ok(ExecResult::Applied(None)),
+                    Err(error) => Ok(ExecResult::failed(error.to_string())),
                 }
             }
             "eyecare.set_preset" => {
                 let text = value_string(value).ok_or("Invalid preset.")?;
-                let preset = honor_core::settings::EyeCareTemperature::parse(&text)
-                    .ok_or("Invalid preset.")?;
+                let preset = EyeCareTemperature::parse(&text).ok_or("Invalid preset.")?;
                 store::write_enum(keys::EYE_CARE_TEMPERATURE, preset);
-                if store::bool_default_false(keys::EYE_CARE_ENABLED) {
-                    apply_eye_care_to_display()
-                } else {
-                    Ok(ExecResult::Applied(None))
+                invalidate_display_cache();
+                if !store::bool_default_false(keys::EYE_CARE_ENABLED) {
+                    return Ok(ExecResult::Applied(None));
+                }
+                match sync_eye_care_tone(true) {
+                    Ok(_) => Ok(ExecResult::Applied(None)),
+                    Err(error) => Ok(ExecResult::failed(error.to_string())),
                 }
             }
             "eyecare.set_natural_light" => {
                 let enabled = value_bool(value).ok_or("Invalid value.")?;
+                if enabled && !eyecare::is_natural_light_supported() {
+                    return Ok(ExecResult::failed(
+                        "This display does not support natural light.",
+                    ));
+                }
                 store::write_bool(keys::EYE_CARE_NATURAL_LIGHT, enabled);
+                if enabled {
+                    sync_natural_light_rhythm(true, true);
+                } else {
+                    stop_natural_light_rhythm();
+                }
+                invalidate_display_cache();
                 Ok(ExecResult::Applied(None))
             }
             "eyecare.set_schedule" => {
                 let object = value.as_object().ok_or("Invalid schedule.")?;
-                let mode = object
+                let mode_text = object
                     .get("mode")
                     .and_then(value_string)
                     .unwrap_or_else(|| "off".to_string());
-                store::write_bool(keys::EYE_CARE_SCHEDULE_ENABLED, mode != "off");
-                if let Some(hour) = object
+                let mode = EyeCareScheduleMode::parse(&mode_text)
+                    .ok_or("Invalid schedule mode.")?;
+                let start = object
                     .get("start")
                     .and_then(value_string)
-                    .and_then(|text| parse_hhmm_hour(&text))
-                {
-                    store::write_u32(keys::EYE_CARE_ON_HOUR, u32::from(hour));
-                }
-                if let Some(hour) = object
+                    .and_then(|text| parse_hhmm_hour(&text));
+                let end = object
                     .get("end")
                     .and_then(value_string)
-                    .and_then(|text| parse_hhmm_hour(&text))
-                {
-                    store::write_u32(keys::EYE_CARE_OFF_HOUR, u32::from(hour));
+                    .and_then(|text| parse_hhmm_hour(&text));
+                write_eye_care_schedule(mode, start, end);
+                invalidate_eye_care_hour_cache();
+                invalidate_display_cache();
+                match sync_eye_care_and_color(false) {
+                    Ok(()) => Ok(ExecResult::Applied(None)),
+                    Err(error) => Ok(ExecResult::failed(error)),
                 }
-                Ok(ExecResult::Applied(None))
             }
             "eyecare.set_screen_mode" => {
                 let text = value_string(value).ok_or("Invalid value.")?;
-                let mode = honor_core::settings::EyeCareColorMode::parse(&text)
-                    .ok_or("Invalid screen mode.")?;
+                let mode = EyeCareColorMode::parse(&text).ok_or("Invalid screen mode.")?;
+                if mode != EyeCareColorMode::Off && !color::is_screen_mode_supported() {
+                    return Ok(ExecResult::failed(
+                        "This display does not support screen modes on this graphics card.",
+                    ));
+                }
+                let space = stored_color_space();
+                let pipeline_available =
+                    color::is_color_pipeline_supported() || color::has_color_pipeline_backup();
+                if pipeline_available {
+                    let outcome =
+                        if mode == EyeCareColorMode::Off && space == EyeCareColorSpace::Native {
+                            color::restore_native_color_pipeline()
+                        } else {
+                            color::apply_color_pipeline(space, mode).map(|_| ())
+                        };
+                    if let Err(error) = outcome {
+                        return Ok(ExecResult::failed(error.to_string()));
+                    }
+                    set_last_color_pipeline(Some((space, mode)));
+                }
                 store::write_enum(keys::EYE_CARE_COLOR_MODE, mode);
+                invalidate_display_cache();
+                match sync_eye_care_tone(true) {
+                    Ok(_) => Ok(ExecResult::Applied(None)),
+                    Err(error) => Ok(ExecResult::failed(error.to_string())),
+                }
+            }
+            "display.set_color_mode" => {
+                let text = value_string(value).ok_or("Invalid colour mode.")?;
+                let space = color_space_from_ui_id(&text).ok_or("Invalid colour mode.")?;
+                if !color::is_color_pipeline_supported()
+                    || (space != EyeCareColorSpace::Native
+                        && !color::color_space_is_supported(space))
+                {
+                    return Ok(ExecResult::failed(
+                        "Colour modes are not available on this graphics card.",
+                    ));
+                }
+                let screen_mode = stored_color_mode();
+                let outcome = if space == EyeCareColorSpace::Native
+                    && screen_mode == EyeCareColorMode::Off
+                {
+                    color::restore_native_color_pipeline().map(|_| ())
+                } else {
+                    color::apply_color_pipeline(space, screen_mode).map(|_| ())
+                };
+                if let Err(error) = outcome {
+                    return Ok(ExecResult::failed(error.to_string()));
+                }
+                store::write_enum(keys::EYE_CARE_COLOR_SPACE, space);
+                set_last_color_pipeline(Some((space, screen_mode)));
+                invalidate_display_cache();
                 Ok(ExecResult::Applied(None))
+            }
+            "display.restore_color_profile" => {
+                if !honor_devices::display::is_color_profile_available() {
+                    return Ok(ExecResult::failed(
+                        "The factory colour profile is missing. Restore it from BIOS in HONOR PC Manager first.",
+                    ));
+                }
+                match color::restore_native_color_pipeline() {
+                    Ok(()) => {
+                        set_last_color_pipeline(Some((
+                            EyeCareColorSpace::Native,
+                            EyeCareColorMode::Off,
+                        )));
+                        invalidate_display_cache();
+                        Ok(ExecResult::Applied(None))
+                    }
+                    Err(error) => Ok(ExecResult::failed(error.to_string())),
+                }
             }
             "display.set_refresh_rate" => {
                 let hertz = value_i64(value).ok_or("Invalid refresh rate.")?;
@@ -2289,12 +2867,29 @@ impl Backend {
                 Ok(ExecResult::Applied(None))
             }
             "settings.cleanup_and_exit" => {
+                use honor_platform::elevation::{run_elevated_and_wait, ElevationOutcome};
                 log::info("Cleanup and exit requested from control panel");
-                let result = run_task("--remove-privileged-task", "", true);
-                if result.0 == "applied" {
-                    Ok(ExecResult::Status("applied".to_string(), Some("cleanup-exit".to_string())))
-                } else {
-                    Ok(ExecResult::from_task(result))
+                let exe = shell::current_exe_path().map_err(|error| error.to_string())?;
+                let args = vec!["--remove-privileged-task".to_string()];
+                match run_elevated_and_wait(&exe, &args, Duration::from_secs(120)) {
+                    Ok(ElevationOutcome::Exited { exit_code: 0 }) => {
+                        privileged::invalidate_task_cache();
+                        invalidate_task_status_cache();
+                        Ok(ExecResult::Status(
+                            "applied".to_string(),
+                            Some("cleanup-exit".to_string()),
+                        ))
+                    }
+                    Ok(ElevationOutcome::Declined) => {
+                        Ok(ExecResult::Status("declined".to_string(), None))
+                    }
+                    Ok(ElevationOutcome::Exited { exit_code }) => Ok(ExecResult::failed(format!(
+                        "Could not remove the privileged task (exit code {exit_code})."
+                    ))),
+                    Ok(ElevationOutcome::Timeout) => {
+                        Ok(ExecResult::failed("Removing the privileged task timed out."))
+                    }
+                    Err(error) => Ok(ExecResult::failed(error.to_string())),
                 }
             }
             _ => Ok(ExecResult::failed(format!(
@@ -2312,3 +2907,93 @@ pub fn init_gpu_cache() {
 
 #[allow(dead_code)]
 fn _anchor(_: AudioProfile, _: MicrophoneScene, _: CoreGpuMode, _: performance::PerformanceMode) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_ui_ids_round_trip() {
+        let expected = [
+            (EyeCareColorSpace::Native, "native"),
+            (EyeCareColorSpace::Srgb, "srgb"),
+            (EyeCareColorSpace::P3, "p3"),
+            (EyeCareColorSpace::CinemaD65, "cinema_d65"),
+            (EyeCareColorSpace::CinemaDci, "cinema_dci"),
+            (EyeCareColorSpace::GraphicDesign, "graphic_design"),
+            (EyeCareColorSpace::Hdtv, "hdtv"),
+            (EyeCareColorSpace::Sdtv, "sdtv"),
+            (EyeCareColorSpace::Sdtv9300, "sdtv_9300"),
+            (EyeCareColorSpace::SdtvPal, "sdtv_pal"),
+            (EyeCareColorSpace::PhotographyPrinting, "photo_print"),
+            (EyeCareColorSpace::GamePro, "game_pro"),
+            (EyeCareColorSpace::MagicP3, "magic_p3"),
+            (EyeCareColorSpace::MagicVivid, "magic_vivid"),
+        ];
+        for (space, id) in expected {
+            assert_eq!(color_space_ui_id(space), id);
+            assert_eq!(color_space_from_ui_id(id), Some(space));
+        }
+        assert_eq!(color_space_from_ui_id(" SRGB "), Some(EyeCareColorSpace::Srgb));
+        assert_eq!(color_space_from_ui_id("unknown"), None);
+    }
+
+    #[test]
+    fn schedule_mode_resolution_keeps_legacy_bool() {
+        assert_eq!(EyeCareScheduleMode::parse("off"), Some(EyeCareScheduleMode::Off));
+        assert_eq!(EyeCareScheduleMode::parse("SUN"), Some(EyeCareScheduleMode::Sun));
+        assert_eq!(EyeCareScheduleMode::parse(" Custom "), Some(EyeCareScheduleMode::Custom));
+        assert_eq!(EyeCareScheduleMode::parse("other"), None);
+        assert_eq!(EyeCareScheduleMode::Sun.as_str(), "sun");
+
+        assert_eq!(resolve_schedule_mode(None, false), EyeCareScheduleMode::Off);
+        assert_eq!(
+            resolve_schedule_mode(None, true),
+            EyeCareScheduleMode::Custom
+        );
+        assert_eq!(
+            resolve_schedule_mode(Some("sun"), true),
+            EyeCareScheduleMode::Sun
+        );
+        assert_eq!(
+            resolve_schedule_mode(Some("custom"), true),
+            EyeCareScheduleMode::Custom
+        );
+        assert_eq!(
+            resolve_schedule_mode(Some("off"), false),
+            EyeCareScheduleMode::Off
+        );
+        assert_eq!(
+            resolve_schedule_mode(Some("bogus"), true),
+            EyeCareScheduleMode::Custom
+        );
+        assert_eq!(
+            resolve_schedule_mode(Some("bogus"), false),
+            EyeCareScheduleMode::Off
+        );
+    }
+
+    #[test]
+    fn schedule_hours_use_sun_window_and_clamp_custom() {
+        assert_eq!(
+            schedule_hours_for(EyeCareScheduleMode::Sun, Some(9), Some(17)),
+            (19, 7)
+        );
+        assert_eq!(
+            schedule_hours_for(EyeCareScheduleMode::Custom, Some(21), Some(7)),
+            (21, 7)
+        );
+        assert_eq!(
+            schedule_hours_for(EyeCareScheduleMode::Custom, None, None),
+            (19, 7)
+        );
+        assert_eq!(
+            schedule_hours_for(EyeCareScheduleMode::Off, Some(6), Some(23)),
+            (6, 23)
+        );
+        assert_eq!(
+            schedule_hours_for(EyeCareScheduleMode::Custom, Some(99), Some(50)),
+            (23, 23)
+        );
+    }
+}

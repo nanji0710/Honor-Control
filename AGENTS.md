@@ -6,13 +6,13 @@
 
 | 项 | 值 |
 | --- | --- |
-| 技术栈 | Rust 2024 edition 工作区 + Tauri v2；静态 HTML/CSS/JS 界面，无 npm、无前端打包器 |
+| 技术栈 | Rust 2024 edition 工作区 + 原生 Win32/GDI+ 面板；无 Tauri/WebView2、无 npm、无前端打包器 |
 | 硬件接口 | 荣耀 BIOS WMI（`root\WMI` `OemWMIfun` / `OemWMIfunEx`）、ACPI/EC 命令、HID、NVML、DDC/CI、Core Audio 与本地 RPC |
-| 工具链 | Rust 1.101（Windows GNU + WinLibs MinGW 在 `PATH`；MSVC + Build Tools 亦可）；`windows` crate 0.61；Tauri v2 |
-| 构建 | `cargo build --release -p honor-app`（0 编译警告 0 错误）；`.\build.ps1` → `dist\HonorMagicBookHelper.exe`（GNU 工具链同时复制 `WebView2Loader.dll`；MSVC 发布包为单 exe） |
-| 检查 | PowerShell 7（`pwsh`）；`.\verify.ps1` 跑 `cargo test --workspace --locked` 及版本、静态 UI、特权任务/CLI/单实例契约检查；CI [`.github/workflows/build.yml`](.github/workflows/build.yml) 使用 Rust on `windows-latest` |
-| 结构 | `crates/honor-{core,platform,devices,audio,net,app}` + `ui/`；无参启动托盘；`--set-*`、`--apply-*`、`--*-helper` 在触碰 Tauri/WebView2 前由 `headless::dispatch` 处理 |
-| 运行环境 | Windows 10/11 x64 + WebView2 Runtime；无安装程序、无常驻服务、无遥测 |
+| 工具链 | Rust 1.101（Windows GNU + WinLibs MinGW 在 `PATH`；MSVC + Build Tools 亦可）；`windows` crate 0.61（GDI+/DWM/HiDpi/Shell/WindowsAndMessaging） |
+| 构建 | `cargo build --release -p honor-app`（0 编译警告 0 错误）；`.\build.ps1` → `dist\HonorMagicBookHelper.exe`（GNU/MSVC 均为单 exe，无 WebView2Loader） |
+| 检查 | PowerShell 7（`pwsh`）；`.\verify.ps1` 跑 `cargo test --workspace --locked` 及版本、原生面板资产、特权任务/CLI/单实例契约检查；CI [`.github/workflows/build.yml`](.github/workflows/build.yml) 使用 Rust on `windows-latest` |
+| 结构 | `crates/honor-{core,platform,devices,audio,net,app}`；界面在 `crates/honor-app/src/native/`；无参启动托盘；`--set-*`、`--apply-*`、`--*-helper`、`--probe-hnsdk`、`--read-gpu-sensors` 在初始化窗口/GDI+ 前由 `headless::dispatch` 处理 |
+| 运行环境 | Windows 10/11 x64；无 WebView2 Runtime、无安装程序、无常驻服务、无遥测 |
 | 忽略目录 | `.verify/`、`.screenshots/`、`verification/`、`target/`、`dist/` 为本地验证或构建产物，`.gitignore` 已排除，不必读 |
 | 定位/上游 | 上游 [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper)（保留版权，从 `v1.0.0` 重新计数） |
 
@@ -21,12 +21,12 @@
 | 路径 | 职责 |
 | --- | --- |
 | `crates/honor-core` | 无 Windows 依赖的纯逻辑：协议编解码、设置键与跨版本 codec、传感器快照、概览磁贴、性能/电池/风扇/调优规则、更新版本策略、三语错误文案 |
-| `crates/honor-platform` | Win32/COM/WMI 与注册表封装：`WmiSession`、计划任务与命令槽/UAC、HNSDK/NVML/MNDevice、CPU helper 暂存、传感器、启动项 |
-| `crates/honor-devices` | 显示刷新率/DDC/CI/Gamma/WMI 亮度/ICC，HID 触控板厂商通道（9 字节 ForcePad 与 33 字节 2026 款）、触控板监听与角落动作、触摸屏控制器、Win 键钩子、保持亮屏、壁纸 |
+| `crates/honor-platform` | Win32/COM/WMI 与注册表封装：`WmiSession`、计划任务与命令槽/UAC、HNSDK/NVML/MNDevice、CPU helper 暂存、传感器、`wmi_events`（`OemWMIEvent`）、启动项 |
+| `crates/honor-devices` | 显示刷新率/DDC/CI/Gamma/WMI 亮度/ICC、`color`（IGCL 3D/1D LUT、AMD ADL 白点、色彩模式）、`eyecare`（护眼色温、定时、类自然光节律）、HID 触控板厂商通道（9 字节 ForcePad 与 33 字节 2026 款）、触控板监听与角落动作、触摸屏控制器、Win 键钩子、保持亮屏、壁纸 |
 | `crates/honor-audio` | Core Audio、DTS/Senary/Forte/Nahimic/Realtek/Histen/Awinic 后端、麦克风场景、通话降噪 |
 | `crates/honor-net` | GitHub 自更新、系统代理路由、荣耀驱动目录与支持站、下载/安全解压/pnputil 结果 |
-| `crates/honor-app` | Tauri v2 后端、托盘、8 页静态 UI 宿主、`updater`、`drivers`、`services`、自检、CLI/`headless`、单实例、日志 |
-| `ui/` | `index.html`、`styles/`、`js/api.js`（唯一 IPC 网关与 mock）、`app.js`、`js/pages/*.js`、`i18n.js`（`[zh,en,ru]`） |
+| `crates/honor-app` | 后端、事件/后台服务（`events`/`background`）、原生 Win32 托盘与 GDI+ 面板（`native/`、`notifications`）、`updater`、`drivers`、`services`、自检、CLI/`headless`、单实例、日志、`uninstall` |
+| `crates/honor-app/src/native/` | `mod.rs`（窗口/消息循环/命令调度）、`gfx.rs`（GDI+ 绘制）、`theme.rs`、`widgets.rs`、`pages/*.rs`（8 页）、`i18n.rs`（`[zh,en,ru]` 表） |
 
 ## 红线（未获用户明确同意不做）
 
@@ -47,13 +47,14 @@
 4. **注册表是跨版本契约**：`HKCU\Software\HonorMagicBookHelper` 的值名、类型和语义保持与旧 C# 安装兼容——布尔为 DWORD `0/1`，枚举存名称（如 `"Docked"`、`"Home"`），`SensorSnapshot` 保持管道分隔字符串。任务名/参数、CLI 参数、日志/报告/驱动暂存路径同样不可随意改名；新增字段走 `honor-core::settings` 的 codec，不静默删旧备份记录。
 5. **状态唯一来源 `backend::state_json()`**：由 `honor-core` 快照/设置与 `capabilities_json()` 组装；UI 只经 `bootstrap` / `get_state` / `get_page` 读取 JSON，不在页面里解析注册表或重复归一化。
 6. **传感器只由托盘/后台读**：后台线程每秒发 `sensors-changed`（CPU/内存/网络等用户态读数），仅在特权任务就绪且距上次满 30 s 时执行 `--read-sensors`；UI 只订阅事件并刷新展示，页面不得自己起特权读。CPU/内存/磁盘/网络走用户态 API。
-7. **不支持的功能不显示**：能力由 `compute_capabilities()` / `capabilities_json()` 与 `ui/js/api.js` 的 capability key 决定，页面用 `caps.*` 隐藏卡片或开关，不置灰、不点击后报错。已移植缺口的当前值为 `hotkeys=false`、`hardwareHotkeys=false`、`colorModes=false`、`naturalLight=false`、`screenModes=false`、`eyeCareSchedule=false`；新功能必须有对应 key。充电上限、键盘背光、性能模式始终显示，是既有例外。
+7. **不支持的功能不显示**：能力由 `compute_capabilities()` / `capabilities_json()` 决定，原生页面用 `caps(state, key)` 隐藏卡片或开关，不置灰、不点击后报错。`hotkeys`/`hardwareHotkeys` 跟随 `events::wmi_events_available()`；`colorModes`/`screenModes` 跟随 IGCL/AMD 色彩管线；`naturalLight`/`eyeCare`/`eyeCareSchedule` 跟随设备能力；新功能必须有对应 key。充电上限、键盘背光、性能模式始终显示，是既有例外。
 8. **「已应用」只来自真实结果**：只有 `ExecResult::Applied` / `CommandOutcome::Applied` 能显示已应用；`failed`、`busy`、`unconfirmed`、`declined` 各自显示对应状态。任务已启动但未确认时不得重发写入。
-9. **硬件常量与编码单一来源**：性能模式三态（`0x0E04` 读 / `0x0F04` 写字节 2 = 0 智能 / 1 高能 / 3 狂战）只在 `honor-core::performance::PerformanceMode`；WMI 命令拼装只在 `honor-platform::sensors`。旧版两个布尔键 `PerformanceModeActive` / `HunterModeActive` 由性能模式投影，`PreferredPerformanceModeActive` 保留旧兼容。Fn+P 处理器尚未移植，勿在文档或 UI 暗示它可用。
+9. **硬件常量与编码单一来源**：性能模式三态（`0x0E04` 读 / `0x0F04` 写字节 2 = 0 智能 / 1 高能 / 3 狂战）只在 `honor-core::performance::PerformanceMode`；WMI 命令拼装只在 `honor-platform::sensors`。旧版两个布尔键 `PerformanceModeActive` / `HunterModeActive` 由性能模式投影，`PreferredPerformanceModeActive` 保留旧兼容。Fn+P 由固件/Windows 处理，不提供软件重映射，勿在文档或 UI 暗示可重映射。
 10. **不按机型写死、不打包厂商 DLL**：HNSDK 动态加载已安装的 `HNSDK.dll` 并 `HNSDK_Init(1)`，所有能力用 SDK 查询；GPU 超频参数是 kHz（MHz × 1000）；CPU 限制/风扇档位/功耗调节同样按 SDK 与 `HunterCampCustomMode.xml`/`HunterCampSmartFan.xml` 探测。只允许在运行时把自身副本与系统已安装 DLL 暂存到本地数据目录。
-11. **单实例与无窗口 helper**：互斥量 `HonorMagicBookHelper.SingleInstance`、激活事件 `HonorMagicBookHelper.ActivatePanel` 是跨版本名字；第二个托盘实例只发事件后退出。`--set-*`、`--apply-*`、`--run-pending-hardware-command`、`--gpu-mode-helper`、`--cpu-power-limits-helper`、`--restart-after` 等必须在 `headless::dispatch` 处理，不能先初始化 Tauri/WebView2。
+11. **单实例与无窗口 helper**：互斥量 `HonorMagicBookHelper.SingleInstance`、激活事件 `HonorMagicBookHelper.ActivatePanel` 是跨版本名字；第二个托盘实例只发事件后退出。`--set-*`、`--apply-*`、`--run-pending-hardware-command`、`--gpu-mode-helper`、`--cpu-power-limits-helper`、`--probe-hnsdk`、`--read-gpu-sensors`、`--restart-after` 等必须在 `headless::dispatch` 处理，不能先初始化窗口/GDI+。
 12. **自更新唯一入口 `honor-app::updater`**：下载、SHA-256 校验、备份 `.old`、替换、UAC 提升回退与重启都在 `honor-net::update` + `updater`；设置页经 `settings.install_update` 调用，驱动页绝不更新程序。替换前先恢复遗留备份。
-13. **日志、发布与启动边界**：日志固定 `%LocalAppData%\HonorMagicBookHelper\HonorMagicBookHelper.log`，超过 1 MB 轮转到 `.log.1`；启动/headless/backend 路径不得对不可信输入 `unwrap()`。release 保持 `opt-level = "s"`、`lto = true`、`codegen-units = 1`、`strip = true` 与 Windows GUI 子系统（`#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`），不要引入控制台窗口。
+13. **日志、发布与启动边界**：日志固定 `%LocalAppData%\HonorMagicBookHelper\HonorMagicBookHelper.log`，超过 1 MB 轮转到 `.log.1`；启动/headless/backend 路径不得对不可信输入 `unwrap()`。release 保持 `opt-level = "s"`、`lto = true`、`codegen-units = 1`、`strip = true` 与 Windows GUI 子系统（`#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`），不要引入控制台窗口。图标/版本资源由 `build.rs` 用 `windres`/`rc.exe` 嵌入，`ProductName`/`FileDescription` 为 `Honor Control`，exe/任务/注册表/数据路径保持 `HonorMagicBookHelper` 旧名。
+14. **内存预算**：托盘空闲与面板打开时主进程私有工作集应保持在 15 MB 以内。`HNSDK` 能力探测走短时 `--probe-hnsdk` 辅助进程并缓存 `%LocalAppData%\HonorMagicBookHelper\hnsdk-probe.json`；NVML GPU 读数走短时 `--read-gpu-sensors` 辅助进程（`backend::gpu_sensors_cached`）；不得在主进程加载 `HNSDK.dll`/`nvml.dll`。面板关闭时不计算完整 `state_json()`，只在面板打开或托盘菜单需要时刷新；关闭面板销毁窗口并释放 GDI+/后台缓冲。
 
 ## 工作流程
 
@@ -63,19 +64,19 @@
 
 | 改动范围 | 先读 |
 | --- | --- |
-| 任意 UI 页面 | `ui/js/api.js`（CMD/capability/state schema）、`ui/js/i18n.js`、`docs/control-panel-design.md`（存在时） |
+| 任意 UI 页面 | `crates/honor-app/src/native/pages/mod.rs`（命令常量与布局）、`native/widgets.rs`、`native/i18n.rs`、`native/theme.rs`、`docs/control-panel-design.md`（存在时） |
 | 性能模式/电源/功耗 BIOS 命令 | 本文件「硬件写入与特权命令」、`honor-core/src/performance.rs`、`honor-core/src/tuning.rs` |
 | 协议相关文字 | README [开源协议](README.md#开源协议与致谢) |
 
-改完 UI 后在 `docs/control-panel-design.md` 末尾追加新节（若该本地记录存在），并同步三语 key。另读下方对应[按区域规则](#按区域规则)。
+改完 UI 后同步 `native/i18n.rs` 三语表，并在 `docs/control-panel-design.md` 末尾追加新节（若该本地记录存在）。另读下方对应[按区域规则](#按区域规则)。
 
 ### 2. 构建与验证
 
 - 一律用 `pwsh`，不用 Windows PowerShell 5.1（编码、`ConvertFrom-Json` 等行为不同）。例外：`updater` 故意调用系统自带的 `powershell.exe` 做提权替换，勿改。从 PS 5.1 调 `pwsh -Command` 会提前展开 `$变量` 与剥离内层双引号，带变量一律用 `-File` 或单引号。
 - 构建用 `cargo build --release -p honor-app` 或 `.\build.ps1`。Windows GNU 工具链要求 WinLibs MinGW 在 `PATH`（`build.ps1` 会加入 `~/.cargo/bin`、`~/.winlibs/mingw64/bin`；MSVC 工具链配 Visual Studio Build Tools 亦可）。仓库不使用 .NET 或 npm。
 - `.\verify.ps1` 必须全过（`cargo test --workspace --locked` + 静态契约检查）。不依赖 Windows/WMI 的纯逻辑写进 `honor-core` 或设备的纯函数模块并加单元测试；临时探针放仓库外，跑完即删。
-- 多数硬件命令依赖管理员权限与荣耀真机；改硬件代码须在回复里说明他机或无响应时的降级行为。浏览器预览的 mock 只能验证交互与布局，不能代替 WebView2 真机验证；未真机验证的须在回复与设计文档注明。
-- **异步/并发/生命周期改动**提交前做调用链对抗自审：Tauri `execute` 的 `spawn_blocking`、共享 `Mutex`/`OnceLock` 是否跨阻塞调用持锁、`_busy`/revision 守卫、任务超时后的 `Unconfirmed` 是否被外层吞掉、提前 `return` 漏收尾、`Drop` 与后台线程/监听器先后、关闭窗口是否只隐藏而非退出。
+- 多数硬件命令依赖管理员权限与荣耀真机；改硬件代码须在回复里说明他机或无响应时的降级行为。原生面板的离屏截图只能验证布局与交互，不能代替真机验证；未真机验证的须在回复与设计文档注明。
+- **异步/并发/生命周期改动**提交前做调用链对抗自审：UI 线程只做布局/绘制，阻塞命令在后台线程执行并经 `UiBridge` 投递 `UiEvent`；不要在持 `Mutex<Inner>` 时调用会发消息的 Win32 API（`CreateWindowExW`/`SetWindowPos`/`TrackPopupMenuEx`/`DestroyWindow`）以免重入死锁；共享 `Mutex`/`OnceLock` 是否跨阻塞调用持锁、任务超时后的 `Unconfirmed` 是否被外层吞掉、提前 `return` 漏收尾、`Drop` 与后台线程/监听器先后、关闭窗口销毁面板但进程与托盘继续存活。
 - **持久化状态与守卫改动**：按「全新安装 / 上个已发布版本旧状态（含旧 C# 注册表）/ 混合或外部改写」列矩阵，在 `honor-core` 单测或 `verify.ps1` 中测多步闭环（旧写入 → 升级 → 恢复 → 再禁用 → 再恢复），不能只测单步纯函数。判定不确定时勿顺手删原始备份记录，显式恢复须留兜底出口，不能静默死锁。
 
 ### 3. 替换本机正在运行的版本
@@ -84,8 +85,8 @@
 
 1. 对照 `(Get-Process HonorMagicBookHelper).Path` 与计划任务 `Honor MagicBook Helper Privileged Hardware` 的 `Actions.Execute`；确认无硬件命令、提权实例或任务在跑。
 2. 退出运行实例（目标在 `dist\` 下必须在构建前退出，否则被锁），运行 `.\build.ps1`。
-3. 把 `dist\HonorMagicBookHelper.exe` 复制到目标路径（默认 `%USERPROFILE%\Downloads\HonorMagicBookHelper.exe`）；GNU 工具链构建若 `dist\` 存在 `WebView2Loader.dll`，一并复制到目标目录。不可写目录需管理员权限，勿关 UAC。从目标路径启动并用 `Get-Process` 确认。
-4. 核对 `dist\` 与目标文件的 `VersionInfo.FileVersion` 均等于 `Cargo.toml` 的 `[workspace.package].version` 且与 `crates/honor-app/tauri.conf.json` 一致。若本机无实例则仅构建；用户自挪路径则重跑 `--install-privileged-tasks`。
+3. 把 `dist\HonorMagicBookHelper.exe` 复制到目标路径（默认 `%USERPROFILE%\Downloads\HonorMagicBookHelper.exe`）。不可写目录需管理员权限，勿关 UAC。从目标路径启动并用 `Get-Process` 确认，同时检查托盘空闲与面板打开时私有工作集均不超过 15 MB。
+4. 核对 `dist\` 与目标文件的 `VersionInfo.FileVersion` 均等于 `Cargo.toml` 的 `[workspace.package].version`，`FileDescription`/`ProductName` 为 `Honor Control`。若本机无实例则仅构建；用户自挪路径则重跑 `--install-privileged-tasks`。
 
 ### 4. 提交（不用问）
 
@@ -93,7 +94,7 @@
 
 ### 5. 推送与发布（必须先问）
 
-- 版本号按「大更新.新功能.提交数」（已发布 tag 不删改）：第 1 位大架构/不兼容变更，第 2 位新功能/新硬件后端（升第 1/2 位时第 3 位归零）；仅修复/小调整发版时第 3 位 = `git rev-list --count --first-parent vX.Y.0..HEAD`（**合并提交算 1 次，改版本号提交本身不算**，在改版本号之前计算；日常提交不改版本号）。改版本号时同步 `Cargo.toml` workspace version 与 `tauri.conf.json`。
+- 版本号按「大更新.新功能.提交数」（已发布 tag 不删改）：第 1 位大架构/不兼容变更，第 2 位新功能/新硬件后端（升第 1/2 位时第 3 位归零）；仅修复/小调整发版时第 3 位 = `git rev-list --count --first-parent vX.Y.0..HEAD`（**合并提交算 1 次，改版本号提交本身不算**，在改版本号之前计算；日常提交不改版本号）。改版本号时同步 `Cargo.toml` workspace version（`build.rs` 自动读取）。
 - `git push`、打 tag、触发 CI/Release 必先获同意；已推送提交不 `--amend`/rebase/force push。
 - CI 只发布 `RELEASE_NOTES.md` 第一节 `## ` 并校验其标题含 workspace 版本：顶部一节未发布（`git tag -l v<Version>` 为空）时直接并入或改标题，勿另起新节；同节内自引自修的问题直接改原条。
 
@@ -104,14 +105,14 @@
 - 结果等待不能短于最长耗时：普通写入 30 s，荣耀服务启停/电池报告/诊断策略等 120 s，任务 `ExecutionTimeLimit` 为 `PT5M`。任务启动后 15 s 内未取走不再回退 UAC：原子撤槽成功报未取走已取消，槽位已空返回 `Unconfirmed`（「可能仍在应用」，防写两次寄存器）；仅任务启动之前失败/未启动时回退 UAC。
 - 等结果用 `RegNotifyChangeKeyValue`，先注册通知再查结果，勿 sleep 轮询。托盘命令槽锁（`Local\HonorMagicBookHelper.CommandSlot`）只开托盘已创建的对象，特权任务不得重建高完整性互斥量。
 - 写入成功后用 `store::patch_snapshot` 回填刚写入的阈值/背光/性能模式等字段，保留快照其余值（防 EC 滞后回旧值）；不要改成无条件重读覆盖。
-- 固件事件 ≠ 固件动作：触控板 `0E` 只上报手势/按压，窗口动作须自实现（`honor-app/src/gestures.rs`）；启动时必须把保存的手势开关重新写回固件（重连/唤醒会重置），不认识的 `0E` 字节至少记一行日志。硬件 `OemWMIEvent`（功能键、摄像头/麦克风静音）尚未移植，不要用钩子伪造 Fn 组合或假称接管。
-- 性能模式三态：`PerformanceMode` 是唯一编码/解析处；旧布尔键投影见不变量 9。Fn+P 仍不处理。
+- 固件事件 ≠ 固件动作：触控板 `0E` 只上报手势/按压，窗口动作须自实现（`honor-app/src/gestures.rs`）；启动时必须把保存的手势开关重新写回固件（重连/唤醒会重置），不认识的 `0E` 字节至少记一行日志。固件 `OemWMIEvent` 由 `honor-platform::wmi_events` + `honor-app::events` 处理（功能键、摄像头/麦克风静音、热键重映射）；不要用键盘钩子伪造 Fn 组合或假称接管。
+- 性能模式三态：`PerformanceMode` 是唯一编码/解析处；旧布尔键投影见不变量 9。Fn+P 不提供软件重映射。
 - 显卡模式走 `\\.\MNDevice`（IOCTL `0x80002000`，输入 `{version=1, packed}`，输出 4 字节）：查询 `0x2B06`，设置 `0x3A06 | mode<<16`（0 集显 / 1 独显直连 / 2 混合，重启生效）。驱动只接受镜像路径以 `\HONOR\PCManager\HnPerfPowerNexus.exe` 结尾的进程，所以 `honor_platform::gpu` 在本地数据目录硬链接（跨卷时复制）自身并以 `--gpu-mode-helper` 运行，不得在主进程直接打开 MNDevice；待重启目标存 `GpuModePending`。
 - 风扇噪音模式：`0x0C07` 字节 2 写 mode-1（1 安静 / 2 常规 / 3 嘈杂）；固件无已验证的回读命令，选择存 `FanNoiseMode`。新版游戏本固件会以 code 1 拒绝该命令，因此提供 HNSDK 风扇档位时隐藏噪音卡片（`fanNoise = !fanLevel`），不要继续显示必然失败的选项。
 - 荣耀 HNSDK：动态加载已安装的 HunterCamp `HNSDK.dll` 并调用 `HNSDK_Init(1)`，能力全部用 SDK 查询（不得按机型/型号写死）；普通权限写入失败时统一走特权任务（`--apply-fan-level` / `--apply-gpu-overclock` / `--apply-performance-tuning` / `--apply-cpu-power-limits`），不得把厂商 DLL 打包进仓库。
 - 风扇档位：仅当 `HNSDK_IsFanLevelEnable` 且有 `HNSDK_AdjustSmartFan` 时显示，档位范围 = `HNSDK_GetHunterSurpportFanLevel`（0..count-1，0 为自动），默认读 `HunterCampSmartFan.xml` 的 `FanLevelLast`，选择存 `FanLevel`。
 - GPU 超频：`HNSDK_SetGpuOverClockG/M` 的参数是 kHz（MHz × 1000），必须先 Init 且经特权任务写入；核心 0–200 / 显存 0–400 MHz，默认值读 `HunterCampCustomMode.xml` 的 `EVGAPrecision`/`VideoMemoryOverclocking`（缺省回退 150/300），偏移存 `GpuOverclockCoreOffset`/`GpuOverclockMemoryOffset` 并在启动时静默重应用。
-- CPU 功耗限制：全量 `HNSDK_SetBasicOptimizeItems` 仅用于自定义模式机型（`HNSDK_GetSupportMode()` bit11 且 bit4；仅 `IsHighPerformanceModAble`/`IsHunterModAble` 为真不代表可用）；本机 BIOS 对 `0x1703` 返回 238，故细粒度 CPU 设置走 `HNSDK_SetCPUPLx/SetTau/SetTcc`（返回 0 成功）。这些函数由 HNSDK 从**当前 exe 目录**加载 `OS2SOCService.dll`，故 `honor_platform::gpu` 暂存自身副本+系统已安装 DLL 并以 `--cpu-power-limits-helper` 运行（GNU 构建还必须把 exe 旁的 `WebView2Loader.dll` 一并放进 helper 目录，否则 helper 在加载阶段退出、不写结果文件；MSVC 静态链接时无此文件）；参数范围/默认值从 `HunterCampCustomMode.xml` 按 `HNSDK_Is5070TiGpu` 选 CPUBase/GPUBase 块解析。
+- CPU 功耗限制：全量 `HNSDK_SetBasicOptimizeItems` 仅用于自定义模式机型（`HNSDK_GetSupportMode()` bit11 且 bit4；仅 `IsHighPerformanceModAble`/`IsHunterModAble` 为真不代表可用）；本机 BIOS 对 `0x1703` 返回 238，故细粒度 CPU 设置走 `HNSDK_SetCPUPLx/SetTau/SetTcc`（返回 0 成功）。这些函数由 HNSDK 从**当前 exe 目录**加载 `OS2SOCService.dll`，故 `honor_platform::gpu` 暂存自身副本+系统已安装 DLL 并以 `--cpu-power-limits-helper` 运行（原生面板不再依赖 WebView2Loader，helper 目录只需自身 exe 与系统 DLL）；参数范围/默认值从 `HunterCampCustomMode.xml` 按 `HNSDK_Is5070TiGpu` 选 CPUBase/GPUBase 块解析。
 - 2026 新触控板（`VID_347D:7853`，如 `ACPI\BLTP785`）只有 33 字节厂商集合：手势子命令 `0x07`–`0x0A` 与旧款相同，按压灵敏度/振动子命令 `0x01`/`0x02` 不适用；`force_pad_feel_supported` 以报告长度 ≤ 9 区分旧 ForcePad。33 字节设备必须用 `HidD_SetOutputReport`（`WriteFile` 返回 87/`ERROR_INVALID_PARAMETER`），旧 9 字节设备继续用 `WriteFile`。
 - 需提权的一次性系统工具（如 `powercfg /batteryreport`、诊断策略服务修复）走特权任务，勿另开 UAC；特例：`drivers` 导入导出有意每次弹 UAC。
 - WMI 连接细节：`honor-platform::wmi` 的 worker 在 MTA 线程里必须调用 `CoInitializeSecurity`（默认认证级别 + Impersonate）、启用进程令牌已有特权，并用 `RPC_C_AUTHN_LEVEL_PKT_PRIVACY` 设置 `IWbemServices` 代理；缺少任一步时高完整性管理员任务也会在 `OemWMIfun` 收到拒绝访问。
@@ -139,7 +140,7 @@
 ### 异步、并发与 WMI 订阅
 
 - `WmiSession` 独占一个 MTA 工作线程并缓存 COM 连接，COM 对象绝不跨线程；每次调用带 20 秒超时，超时后放弃该工作线程并在下次调用重连。`ExecMethod` 一旦进入，超时后不得重试同一条写入。
-- Tauri `execute` 的阻塞工作在 `tauri::async_runtime::spawn_blocking` 中运行；不要在 WebView/主线程等网络、驱动或 WMI，也不要在持共享 `Mutex` 时做阻塞网络请求或 COM 调用。
+- 原生面板的阻塞命令在独立线程执行并通过 `UiBridge`/`UiEvent` 回传；不要在 UI 线程等网络、驱动、WMI 或辅助进程，也不要在持共享 `Mutex` 时做阻塞网络请求或 COM 调用。
 - `OnceLock`/`Mutex`/`Arc` 缓存要限制锁作用域与并发；探测失效时仍跟踪未结束的底层调用，丢弃结果不会取消 COM/RPC 调用。音频后端探测在启动后台线程做一次，结果到达后发事件刷新能力，不要在 UI 线程同步探测。
 - 每个异步命令返回后核对 revision/代数/`_busy` 与当前页，旧结果不得回写新状态或覆盖正在应用的用户输入；`Outcome` 映射不得把 `Busy`/`Unconfirmed`/`Failed` 当成功。
 - 停止 `TouchpadMonitor`、Win 键钩子、后台轮询与 helper 线程时，先置停止标记/发消息再 `join`，不要在排空完成前释放其仍读取的共享状态。`Drop` 里不要阻塞 UI 线程过久。
@@ -158,17 +159,18 @@
 - 安全解压拒绝绝对路径、`..`、符号链接/重解析点并限制展开预算；下载的 `.exe` 校验数字签名，驱动导入导出由 `pnputil` 在提权进程中执行，下载后不自动安装。
 - 代理分链：GitHub 自更新走 `SystemProxyRoute` 并在不可达时回退直连；荣耀平台与支持站保持直连（`no_proxy`）。
 
-### UI 规则（Tauri + 静态前端）
+### UI 规则（原生 Win32 + GDI+ 面板）
 
-- **唯一 IPC 网关 `ui/js/api.js`**：所有后端命令走 `execute({ command, value, requestId })`，页面只用 `CMD.*` 常量；新增命令必须同时加 `CMD`、`COMMAND_CATALOG`、`backend::execute` 分发、mock 分支，并在 `verify.ps1` 保持契约检查。`window.__TAURI__` 不存在时 mock 后端必须与真实 JSON 形状一致。
-- **状态 schema 以 `backend::state_json()` 为准**：顶层 `revision/device/system/display/audio/services/settings/tiles/drivers/capabilities/sensorsFreshness`，字段 camelCase；改字段时同步 `ui/js/api.js` 的 `createMockState` 与 `normalizeState`，不要另造一套前端缓存。
-- **能力驱动**：禁止在 UI 写死机型、VID/PID 或可用性；按 `caps.*` 隐藏卡片/开关/磁贴，并保留 charger limit/backlight/performanceModes 的既有例外。能力 key 与 `capabilities_json()` 同名。
-- **三语**：所有可见文案写进 `ui/js/i18n.js` 的 `[zh, en, ru]` 三元组，三种语言同时补齐；不要把 `t()` 结果存进模块常量，页面渲染时再取。固定叫法：定时、电脑管家、奇安信防护、触摸屏、色彩模式。
-- **无外部资源**：不引用 CDN、外部字体/图片/脚本；图标用 `index.html` 的内联 `<symbol>` 与 `icons.js`；不引入 npm、打包器或前端框架。UI 静态文件会被 `verify.ps1` 扫描外部 URL。
-- **样式与主题**：颜色、圆角、字号走 `styles/tokens.css` 的语义变量，主题由 `data-theme="light|dark"` 切换；控件用 `components.css`/`pages.css` 的既有类，不在页面里散落原始色值。交互控件必须有可访问名称与键盘焦点态。
-- **操作结果**：按钮/开关用 `cmdAttrs` 的 `statusKey` 显示 `applying/applied/failed/busy/unconfirmed/declined`；危害操作必须用 `data-confirm` 或 `confirmDialog` 且危险样式；只有真实 `applied` 才能显示已应用。
-- **窗口行为**：窗口无原生边框，靠 `data-tauri-drag-region` 拖动；关闭按钮只隐藏到托盘，退出由托盘菜单负责；主题/置顶/最小化走 `window_action`。改窗口生命周期时不要破坏 `CloseRequested` 的隐藏逻辑。
-- **页面**：固定 8 页（overview/power/keyboard/display/audio/services/settings/drivers），在 `ui/js/pages/index.js` 注册并与 `backend::pages_json()` 保持一致。每页导出 `render/bind`，按需实现 `sensors/escape/reset`，不要在 `render` 里直接发请求。
+- **唯一命令入口**：页面只产生 `native::widgets::Action`（命令常量在 `native/pages/mod.rs` 的 `cmd` 模块），由 `native/mod.rs` 的 `dispatch_command` 调用 `Backend::execute`；新增后端命令必须同步页面动作、`backend::dispatch` 与 `verify.ps1` 的 CLI/契约检查。
+- **状态 schema 以 `backend::state_json()` 为准**：顶层 `revision/device/system/display/audio/services/settings/tiles/drivers/capabilities/sensorsFreshness`，字段 camelCase；页面通过 `native::pages` 的访问器读取，不另造前端缓存。面板关闭时不要主动调用完整 `state_json()`（会加载探测/驱动数据）；由托盘菜单或打开面板按需刷新。
+- **能力驱动**：禁止在 UI 写死机型、VID/PID 或可用性；按 `caps(state, key)` 隐藏卡片/开关/磁贴，并保留 chargeLimit/backlight/performanceModes 的既有例外。能力 key 与 `capabilities_json()` 同名。
+- **三语**：所有可见文案写进 `crates/honor-app/src/native/i18n.rs` 的 `[zh, en, ru]` 三元组（`Lang::{Zh,En,Ru}`），三种语言同时补齐；不要在页面里拼接未翻译的英文。固定叫法：定时、电脑管家、奇安信防护、触摸屏、色彩模式。可见产品名为 **Honor Control**（`app.name`），内部 exe/任务/注册表/数据路径保持旧名。
+- **无外部资源**：不引用 CDN、外部字体/图片/脚本；图标使用 `widgets::icon_glyph` 映射到系统 Segoe Fluent Icons/MDL2 字形；不引入 npm、打包器或前端框架。`verify.ps1` 扫描 `native/` 中的外部 URL。
+- **样式与主题**：颜色、圆角、字号走 `native/theme.rs` 的语义 token，主题由 `settings.theme` 与 Windows 主题决定；控件用 `native/widgets.rs` 的既有方法（`card`/`row_switch`/`segmented`/`choice_tiles`/`slider`/`button` 等），不在页面里散落原始色值。绘制坐标统一使用逻辑像素，`Gfx::present` 应用 DPI 世界缩放；鼠标坐标需除以 `inner.scale`。
+- **操作结果**：按钮/开关/命令通过 `StatusMap`（key 为 `"page|status"`）显示 `applying/applied/failed/busy/unconfirmed/declined`；危害操作必须带 `ConfirmSpec`（危险样式）并走模态确认；只有真实 `applied` 才能显示已应用。
+- **窗口行为**：窗口为无边框 `WS_POPUP|WS_THICKFRAME`，`WM_NCHITTEST` 提供标题栏拖动/缩放/自定义标题栏按钮；关闭按钮销毁面板窗口回到托盘（再次打开重建），退出只由托盘菜单或清理流程负责；最小化/最大化/置顶/重置位置走 `WindowAction`。
+- **页面**：固定 8 页（overview/power/keyboard/display/audio/services/settings/drivers），在 `native/pages/mod.rs` 的 `build_page` 与 `native/mod.rs` 的 `PAGE_DEFS` 注册。每页导出 `build(...) -> (Vec<Cmd>, Vec<Hit>, f32)`，只做布局与命中区域，不发请求、不阻塞。
+- **窗口/线程边界**：所有 GDI+、窗口和托盘操作只在 UI 线程；后台线程只通过 `UiBridge::post` 发事件并用 `PostMessageW(WM_APP_WAKE)` 唤醒；关闭/退出时先停止事件运行时与更新 watcher，再销毁窗口并调用 `backend::shutdown_eye_care()`。
 
 ### 协议与第三方代码
 
@@ -177,8 +179,8 @@
 ### 代码风格
 
 - Rust 2024 edition；纯逻辑放 `honor-core` 或模块内可单测的纯函数，Windows/COM/WMI/注册表调用放 `honor-platform` 或各 crate 的 `cfg(windows)` 私有模块；`unsafe` 只包住必须的 FFI，公开 API 保持安全、带类型。
-- 模块用 `snake_case`，类型/枚举 PascalCase，常量 SCREAMING_SNAKE_CASE；用 `thiserror` 表达错误，不返回裸字符串错误给内部调用（跨 Tauri 边界再转 `ExecResult`）。英语「为什么」注释；新增注释解释约束而非复述代码。
-- JSON 结构体用 `#[serde(rename_all = "camelCase")]` 对齐 UI；跨版本枚举保持字符串名称。UI 是普通 ES module，沿用 `api.js` / `ui.js` 的转义（`esc`/`escAttr`）与 `CMD` 约定，不引入构建产物。
+- 模块用 `snake_case`，类型/枚举 PascalCase，常量 SCREAMING_SNAKE_CASE；用 `thiserror` 表达错误，不返回裸字符串错误给内部调用（跨 UI 边界再转 `ExecResult`）。英语「为什么」注释；新增注释解释约束而非复述代码。
+- JSON 结构体用 `#[serde(rename_all = "camelCase")]` 对齐 UI；跨版本枚举保持字符串名称。原生页面沿用 `native::pages` 的访问器与 `cmd` 常量，不引入构建产物。
 - 默认 `cargo build --release -p honor-app` 与 `cargo test --workspace` 零警告；提交前 `.\verify.ps1` 全过。
 
 ## 停下来确认
@@ -194,8 +196,8 @@
 | --- | --- |
 | 功能一览、命令行参数、功能键 | `README.md`、`README.en.md`、`README.ru.md` 同步改 |
 | 新增网络请求 | 三份 README「联网与隐私」 |
-| UI 任意改动 | `ui/js/i18n.js` 三语、`ui/js/api.js` CMD/capability；若保留本地记录则更新 `docs/control-panel-design.md` 末尾 |
-| 用户可感知变化 | `RELEASE_NOTES.md` 顶部一节（英文 Added/Changed/Fixed；仅已发布过才新开节并同步 `Cargo.toml` / `tauri.conf.json` 版本） |
+| UI 任意改动 | `native/i18n.rs` 三语、`native/pages` 命令/capability；若保留本地记录则更新 `docs/control-panel-design.md` 末尾 |
+| 用户可感知变化 | `RELEASE_NOTES.md` 顶部一节（英文 Added/Changed/Fixed；仅已发布过才新开节并同步 `Cargo.toml` 版本） |
 | 反复出现的约束/易错坑 | 本文件对应小节（先过精简标准） |
 | 特权任务/CLI/单实例/版本契约 | `verify.ps1` 与相关单元测试同步 |
 

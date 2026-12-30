@@ -4,7 +4,7 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use honor_platform::gpu;
+use honor_platform::gpu::{self, HnSdk};
 use honor_platform::privileged::{self, CommandHandlerResult, Elevation};
 use honor_platform::shell;
 
@@ -39,20 +39,6 @@ fn register_privileged_task_best_effort() {
     }
 }
 
-fn remove_privileged_task() -> i32 {
-    if privileged::is_command_pending(true) {
-        log::info("Refusing elevated uninstall cleanup while work is still active");
-        return 3;
-    }
-    match privileged::remove_registered() {
-        Ok(()) => 0,
-        Err(error) => {
-            log::error(&format!("Could not remove the privileged task: {error}"));
-            2
-        }
-    }
-}
-
 fn wait_for_previous_process(pid_text: Option<&str>) -> bool {
     let Some(pid) = pid_text.and_then(|text| text.trim().parse::<u32>().ok()) else {
         return true;
@@ -83,6 +69,34 @@ fn wait_for_previous_process(pid_text: Option<&str>) -> bool {
 /// Returns `Some(exit_code)` for one-shot invocations and `None` when the tray
 /// window should start.
 pub fn dispatch(args: &[String]) -> Option<i32> {
+    if args.get(1).map(String::as_str) == Some("--read-gpu-sensors") {
+        let gpu = honor_platform::gpu::read_gpu_sensors();
+        let value = serde_json::json!({
+            "memoryUsedBytes": gpu.memory_used_bytes,
+            "memoryTotalBytes": gpu.memory_total_bytes,
+            "temperatureC": gpu.temperature_c,
+            "utilizationPercent": gpu.utilization_percent,
+            "powerWatts": gpu.power_watts,
+        });
+        println!("{value}");
+        return Some(0);
+    }
+    if args.get(1).map(String::as_str) == Some("--probe-hnsdk") {
+        let sdk = HnSdk::load_candidates();
+        let value = match sdk {
+            Some(sdk) => serde_json::json!({
+                "available": true,
+                "fanLevel": sdk.is_fan_level_supported(),
+                "cpuLimits": sdk.is_cpu_power_limit_supported(),
+                "gpuOverclock": sdk.is_gpu_overclock_supported(),
+                "is5070Ti": sdk.is_5070ti_gpu(),
+                "resolvedPath": sdk.resolved_path().to_string_lossy(),
+            }),
+            None => serde_json::json!({ "available": false }),
+        };
+        println!("{value}");
+        return Some(0);
+    }
     let action = cli::parse(args);
     let code = match action {
         CliAction::Tray => return None,
@@ -124,14 +138,10 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
                 1
             }
         },
-        CliAction::UninstallPrivilegedTasks => match privileged::remove_registered() {
-            Ok(()) => 0,
-            Err(error) => {
-                log::error(&format!("Could not remove the privileged task: {error}"));
-                1
-            }
-        },
-        CliAction::RemovePrivilegedTask => remove_privileged_task(),
+        CliAction::UninstallPrivilegedTasks => {
+            crate::uninstall::uninstall_privileged_tasks_exit_code()
+        }
+        CliAction::RemovePrivilegedTask => crate::uninstall::remove_privileged_task_exit_code(),
         CliAction::WriteBatteryReport(path) => {
             let code = write_battery_report(path.as_deref());
             if code == 0 {
@@ -149,12 +159,22 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
             }
         }
         CliAction::GrantBrightnessAccess(_) => {
-            log::error("--grant-brightness-access is not wired in the Rust build yet");
-            2
+            if crate::uninstall::grant_acpi_access() {
+                register_privileged_task_best_effort();
+                0
+            } else {
+                log::error("Could not grant Honor ACPI access.");
+                1
+            }
         }
         CliAction::GrantCameraAccess(_) => {
-            log::error("--grant-camera-access is not wired in the Rust build yet");
-            2
+            if crate::uninstall::grant_camera_access() {
+                register_privileged_task_best_effort();
+                0
+            } else {
+                log::error("Could not grant camera switch access.");
+                1
+            }
         }
         CliAction::ExportDrivers { path, run_id } => {
             crate::drivers::export_drivers_cli(path.as_deref(), run_id.as_deref())

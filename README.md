@@ -1,4 +1,4 @@
-# Honor MagicBook Helper — 荣耀电脑管家的轻量开源替代
+# Honor Control — 荣耀电脑管家的轻量开源替代
 
 [![最新版本](https://img.shields.io/github/v/release/rd-zzzz/Honor-MagicBook-Helper?label=%E4%B8%8B%E8%BD%BD)](https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/latest)
 [![下载量](https://img.shields.io/github/downloads/rd-zzzz/Honor-MagicBook-Helper/total)](https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases)
@@ -8,11 +8,11 @@
 
 **简体中文** | [English](README.en.md) | [Русский](README.ru.md)
 
-**Honor MagicBook Helper** 直接调用笔记本 BIOS 接口来管理荣耀 MagicBook 的日常硬件设置（充电上限、键盘背光、智能/高能/狂战性能模式、显卡模式、风扇噪音模式与档位、GPU 超频、刷新率、护眼、触控板、音频及驱动更新），**不需要安装荣耀电脑管家**（电脑管家软件级调度不在内）。本项目基于 [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper) 开发，硬件接口与托盘框架来自上游；当前版本使用 Rust 工作区、Tauri v2 和原生 HTML/CSS/JS 界面重写。
+**Honor Control**（界面与窗口显示名称；可执行文件、计划任务、注册表与数据目录仍沿用 `HonorMagicBookHelper` 旧名以兼容升级与已有任务绑定）直接调用笔记本 BIOS 接口来管理荣耀 MagicBook 的日常硬件设置（充电上限、键盘背光、智能/高能/狂战性能模式、显卡模式、风扇噪音模式与档位、GPU 超频、刷新率、护眼与色彩模式、触控板、音频及驱动更新），**不需要安装荣耀电脑管家**（电脑管家软件级调度不在内）。本项目基于 [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper) 开发，硬件接口与托盘框架来自上游；当前版本使用 Rust 工作区与原生 Win32/GDI+ 控制面板重写，不依赖 WebView2。
 
-- **免安装**：单个 `HonorMagicBookHelper.exe`（MSVC 发布构建静态链接 WebView2 Loader；用 GNU 工具链自行构建时需将同目录的 `WebView2Loader.dll` 一起放置），没有安装程序，不依赖 .NET 运行时。界面基于系统 WebView2（Windows 11 通常已自带，Windows 10 如缺失需安装 Microsoft Edge WebView2 Runtime）。
-- **轻量**：只有一个托盘图标和一个按需打开的控制面板，没有常驻后台服务。
-- **现代界面**：八页侧边栏布局、可自定义的快捷入口磁贴、浅色/深色主题和简体中文/英语/俄语界面。
+- **免安装**：单个 `HonorMagicBookHelper.exe`，没有安装程序，不依赖 .NET 运行时，也不需要 WebView2 Runtime 或任何随附 DLL。
+- **轻量**：只有一个托盘进程和一个按需创建的 Win32 原生控制面板；关闭面板后窗口和 GDI+ 资源会被释放，托盘空闲内存通常在数 MB 以内，没有常驻后台服务或 Chromium 子进程。
+- **现代原生界面**：原生 Win32 + GDI+ 自绘面板，八页侧边栏布局、浅色/深色主题、简体中文/英语/俄语界面，以及可点击切换的概览快捷磁贴。
 - **不收集数据**：无遥测，只在检查更新和查询驱动时联网，详见[联网与隐私](#联网与隐私)。
 
 > [!NOTE]
@@ -37,18 +37,18 @@
 | 模块 | 主要功能 | 入口 |
 | --- | --- | --- |
 | 电池与性能 | 充电上限四档（关闭 / 居家 40–70% / 办公 70–90% / 出行 95–100%）、临时充满一次、电池健康度/循环次数（电池 IOCTL）与 Windows 电池报告导出、开盖开机；智能 / 高能 / 狂战三档性能模式；显卡模式（集显 / 混合 / 独显直连，重启生效）；风扇噪音模式；风扇档位（HNSDK）；GPU 超频（HNSDK）；CPU 功耗与温度限制（HNSDK，暂存辅助进程）；Windows 电源模式 | 面板、命令行 |
-| 键盘 | 背光三档、熄灭时间与定时开关；F1–F12 快捷键模式（Fn 锁定）；Windows 键禁用（正常 / 仅禁单按 / 完全禁用）及 Ctrl+Win 切换快捷键 | 面板 |
-| 显示与护眼 | 动态枚举屏幕刷新率（插电/用电池自动切换、全屏跳过或手动切换）；保持亮屏（防休眠与定时关闭）；外接显示器 DDC/CI 亮度与同步；护眼模式三档色温（系统 Gamma 曲线），并检测 HDR/自动色彩管理状态 | 面板 |
+| 键盘与功能键 | 背光三档、熄灭时间与定时开关；F1–F12 快捷键模式（Fn 锁定）；功能键重映射（F7/F8/F10/F12/Fn+R/YOYO）；固件 `OemWMIEvent` 功能键、麦克风静音与指示灯、摄像头开关；Windows 键禁用（正常 / 仅禁单按 / 完全禁用）及 Ctrl+Win 切换快捷键 | 面板、功能键 |
+| 显示与护眼 | 动态枚举屏幕刷新率（插电/用电池自动切换、全屏跳过或手动切换）；保持亮屏（防休眠与定时关闭）；外接显示器 DDC/CI 亮度与同步；护眼模式三档色温与定时/夜间时段、类自然光亮度节律、3D LUT（IGCL / AMD LUT）色彩模式与电子书/舒视显示模式，并检测 HDR/自动色彩管理状态 | 面板 |
 | 触控 | 触控板手势（边缘滑动调亮度/音量、双指打开面板、角落按压最小化或关闭窗口，在 Edge、Chrome 等浏览器里只关闭当前标签页）；旧款压感触控板的按压灵敏度与振动强度；独立触摸屏开关 | 面板 |
 | 音频 | 按检测到的厂商后端提供扬声器音效（Nahimic / HONOR Histen + Awinic / 独立 Awinic / DTS:X Ultra）和麦克风拾音（Realtek / Senary / ForteMedia），支持通话降噪的机型显示通话降噪开关 | 面板 |
-| 系统状态与快捷入口 | CPU 温度/负载/功耗、风扇转速、电池温度与充放电功率、内存、GPU 显存/温度/占用/功耗（NVML）、网络速率，以及概览页可自定义的快捷入口磁贴 | 面板概览页 |
+| 系统状态与快捷入口 | CPU 温度/负载/功耗、风扇转速、电池温度与充放电功率、内存、GPU 显存/温度/占用/功耗（NVML 在短时辅助进程中读取，避免常驻占用）、网络速率，以及概览页快捷入口磁贴 | 面板概览页 |
 | 荣耀服务 | 一键停用或恢复荣耀电脑管家后台服务与奇安信防护（危险操作需确认） | 面板 |
 | 驱动与 BIOS | 在荣耀官方目录查询 BIOS/驱动更新，校验后下载；导入/导出第三方驱动备份 | 面板「驱动与 BIOS」页 |
-| 实用工具与设置 | 硬件兼容性自检、浅色/深色界面与 Windows 主题切换、壁纸同步、三语界面、窗口置顶、开机自启动、程序自更新、清理与卸载 | 面板设置页 |
+| 实用工具与设置 | 硬件兼容性自检、浅色/深色界面与 Windows 主题切换、壁纸同步、三语界面、窗口置顶、开机自启动、Windows 电源模式自动切换与低电量/低功率充电器提醒、后台更新检查、程序自更新、清理与卸载（撤销摄像头/ACPI ACL 授权与触摸屏清理） | 面板设置页、托盘菜单 |
 
-某项功能仅在机型或厂商后端支持时显示（例如无压感触控板会隐藏按压与振动，未检测到音频后端会隐藏音频卡片）；**充电上限、键盘背光与性能模式**例外，它们在所有机型上都会显示，机型不支持时设置会被 BIOS 拒绝并记入日志。尚未移植的硬件功能键、摄像头/麦克风静音、色彩模式等也会从界面隐藏，详见[已知限制](#已知限制)。
+某项功能仅在机型或厂商后端支持时显示（例如无压感触控板会隐藏按压与振动，未检测到音频后端会隐藏音频卡片，无 IGCL/AMD LUT 管线时隐藏色彩模式与显示模式卡片）；**充电上限、键盘背光与性能模式**例外，它们在所有机型上都会显示，机型不支持时设置会被 BIOS 拒绝并记入日志。
 
-**打开面板**　程序常驻系统托盘，左键单击托盘图标打开控制面板，关闭按钮会把窗口隐藏回托盘；右键菜单提供「打开面板」和「退出」。面板是 Tauri/WebView2 窗口，左侧边栏包含概览、电池与性能、键盘与触控、显示与护眼、音频、荣耀服务、设置、驱动与 BIOS 八个页面。顶部可切换界面主题、窗口置顶和最小化。卡片会显示操作结果，风险操作会先弹出确认对话框。界面支持简体中文、英语和俄语，默认跟随系统语言，提供浅色与深色两套主题。
+**打开面板**　程序常驻系统托盘，左键单击托盘图标打开原生控制面板，关闭按钮会把面板窗口销毁并回到托盘（再次打开时重建）；右键菜单提供性能模式、充电上限、键盘背光与 Fn 模式、护眼与刷新率、保持亮屏、触摸屏、开机自启、检查更新、日志目录、自检、清理退出与退出等完整操作。面板是原生 Win32/GDI+ 窗口（不使用 WebView2），左侧边栏包含概览、电池与性能、键盘与触控、显示与护眼、音频、荣耀服务、设置、驱动与 BIOS 八个页面。顶部显示标题、电量状态以及最小化/最大化/关闭按钮。卡片会显示操作结果，风险操作会先弹出确认对话框。界面支持简体中文、英语和俄语，默认跟随系统语言，提供浅色与深色两套主题。
 
 概览页的「快捷入口」默认显示电池保护、性能模式、刷新率、护眼模式、键盘背光和 Windows 深浅色六张磁贴。点击磁贴主体可直接切换或循环档位，点击右上角箭头跳转到对应设置页。点击「编辑」后可添加或移除磁贴，用左右箭头调整顺序，或一键恢复默认组合；最多 8 张，按 `Esc` 退出编辑。刷新率磁贴只即时切换当前刷新率，不修改随电源自动切换保存的插电/用电池档位规则，下次插拔电仍按自动规则恢复。
 
@@ -57,7 +57,7 @@
 ### 系统要求
 
 - Windows 10 或 11（x64）
-- Microsoft Edge WebView2 Runtime（Windows 11 通常已自带；Windows 10 如缺失请先安装）
+
 - 荣耀 MagicBook 系列笔记本
 - **不需要**荣耀电脑管家。若已安装，建议卸载主程序（荣耀驱动可保留），否则两者会同时响应硬件设置。
 
@@ -83,7 +83,7 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 
 ## 功能键
 
-本版本尚未移植固件 `OemWMIEvent` 事件服务，因此 F3、F7、F8、F10、YOYO、Fn+R、Fn+P、Fn+空格等功能键不会触发本程序动作，界面也隐藏了功能键重映射以及摄像头/麦克风静音相关区域。需要切换功能时，请从托盘打开面板操作。
+本版本已接入固件 `OemWMIEvent` 事件服务：F3 切换触摸屏、F7 麦克风静音与指示灯、F8 摄像头开关、F10/YOYO 打开面板、F12 截图、Fn+R 循环刷新率、Fn+空格循环键盘背光，并支持媒体键与热键重映射（键盘页可设置 F7/F8/F10/F12/Fn+R/YOYO 的动作）。Fn+P 仍由固件/系统处理，不提供软件重映射。摄像头/麦克风静音和热键卡片仅在固件或驱动支持时显示。
 
 仍可使用的键盘相关功能：
 
@@ -113,6 +113,7 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 | 时机 | 连接到 | 用途 |
 | --- | --- | --- |
 | 在设置页手动点击「检查更新」或「安装更新」时 | GitHub Releases | 检查本程序新版本并下载更新包；系统配置了代理时经代理请求，代理连不上时回退直连 |
+| 程序启动约 2 分钟后、之后每 6 小时自动检查更新时 | GitHub Releases | 仅查询最新版本号以在托盘和设置页提示；不下载、不上传设备信息 |
 | 打开驱动页并刷新或检查更新时 | 荣耀更新平台 `update.platform.hihonorcloud.com`、`update.hihonorcdn.com` 与支持站 `selfservice-{ap,eu,cn}.honor.com` | 发送机型、区域定制码、已装驱动/BIOS 版本、语言和系统版本以查询更新 |
 | 点击驱动下载时 | 上述地址及荣耀官方下载域名 | 下载文件 |
 
@@ -146,7 +147,7 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 <summary><b>为什么页面里少了某些卡片或开关？</b></summary>
 <br>
 
-说明你的机型或音频后端不支持该功能，或者该功能尚未移植到当前 Rust 版本，界面会自动隐藏。充电上限、键盘背光和性能模式除外，它们始终显示，不支持时操作会失败并将原因记入日志。尚未移植的项目见[已知限制](#已知限制)。
+说明你的机型或音频后端不支持该功能，或该功能在当前显卡/驱动上不可用，界面会自动隐藏。充电上限、键盘背光和性能模式除外，它们始终显示，不支持时操作会失败并将原因记入日志。详见[已知限制](#已知限制)。
 </details>
 
 <details>
@@ -167,7 +168,7 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 <summary><b>为什么按 F10、F7、F8 等功能键没有反应？</b></summary>
 <br>
 
-当前版本尚未移植固件 `OemWMIEvent` 事件服务，不会拦截这些功能键，请从托盘打开面板操作。Fn 锁定（F1–F12 模式）和 Windows 键禁用不受影响，可在「键盘与触控」页设置。
+先确认系统暴露了 `OemWMIEvent` 类，且「键盘与触控」页的功能键重映射未被设为“无”；如果荣耀电脑管家后台服务仍在运行，它可能抢先响应固件事件。Fn 锁定（F1–F12 模式）和 Windows 键禁用可在同一页设置。
 </details>
 
 <details>
@@ -195,9 +196,9 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 ## 已知限制
 
 - **已测试机型有限**：目前仅在荣耀 MagicBook Pro 14 2026（`ZQC-P`，BIOS 1.12）上完整验证，其他机型的支持度取决于 BIOS。
-- **硬件功能键、摄像头与麦克风静音**：固件 `OemWMIEvent` 事件服务尚未移植，F3/F7/F8/F10/YOYO/Fn+P/Fn+R 等功能键不会触发本程序；界面隐藏了功能键重映射、摄像头与麦克风静音区域。Fn 锁定、触控板手势与 Windows 键禁用仍可使用。
-- **色彩模式、显示模式与类自然光**：3D LUT（IGCL / AMD LUT）色彩管线和显示模式（电子书 / 舒视显示）尚未移植，相关卡片自动隐藏；护眼模式仅保留三档色温的 Gamma 曲线调节。开启 HDR 或 Windows 自动色彩管理时护眼模式不生效，页面会提示当前状态。
-- **电源模式自动切换与提醒**：Windows 电源模式自动切换、低电量与弱充电器提醒的通知卡片尚未接入后台触发；相关界面设置会保存偏好，但当前版本不会自动执行或弹出通知。
+- **硬件功能键与摄像头/麦克风静音**：依赖固件 `OemWMIEvent` 类与荣耀摄像头隐私过滤驱动（`ASvidDMFT`）；缺少事件类、驱动或权限时对应卡片自动隐藏，Fn+P 不提供软件重映射。Fn 锁定、触控板手势与 Windows 键禁用不受影响。
+- **色彩模式、显示模式与类自然光**：3D LUT 色彩模式与电子书/舒视显示需要 Intel IGCL 3D LUT 管线（`ControlLib.dll`）或 AMD ADL 白点后端，在 NVIDIA 独显直连等环境不可用时会自动隐藏；类自然光需要内部亮度 WMI 可读。开启 HDR 或 Windows 自动色彩管理时护眼模式不生效，页面会提示当前状态。
+- **电源模式自动切换与提醒**：自动切换仅在 Windows 使用「平衡」电源计划时生效；低电量与低功率充电器提醒依赖电池/充电器读数，充电器功率不可读时不会误报。
 - **不包含「好屏养护」与「AI 离焦护眼」**：前者在测试机型上电脑管家本身亦未提供，后者需常驻全屏进程，不符合本程序无常驻后台的定位。
 - **TurboX 软件侧调度**：停用或卸载电脑管家后，底层 BIOS/EC 与 Intel IPF/DTT 仍正常运行，但上层软件级场景省电策略会停止，详见[常见问题](#常见问题)。
 - **音频限制**：扬声器音效支持 Nahimic、HONOR Histen（联动 Awinic）、独立 Awinic 与 DTS:X Ultra（`DtsApo4Service` 本地 RPC），对部分正在播放的音频需重新开始播放才生效；麦克风拾音支持 Realtek、Senary（Elevoc 本地 RPC / 原生 `IPropertyStore`）与 ForteMedia（`FMAPOService` 本地 RPC）；通话降噪仅在检测到对应后端时显示，部分后端仍待更多机型验证。不支持的机型自动隐藏这些卡片。
@@ -271,7 +272,7 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 
 ## 开发者与反馈
 
-需要 Rust 工具链和 PowerShell 7。Windows GNU 工具链需在 `PATH` 中提供 WinLibs MinGW（`build.ps1` 会尝试加入 `~/.cargo/bin` 和 `~/.winlibs/mingw64/bin`）；也可以使用 MSVC 工具链并安装 Visual Studio Build Tools。界面是 `ui/` 下的静态 HTML/CSS/JS，由 Tauri v2 打包进 exe，不需要 Node.js、npm 或前端构建步骤。
+需要 Rust 工具链和 PowerShell 7。Windows GNU 工具链需在 `PATH` 中提供 WinLibs MinGW（`build.ps1` 会尝试加入 `~/.cargo/bin` 和 `~/.winlibs/mingw64/bin`）；也可以使用 MSVC 工具链并安装 Visual Studio Build Tools。界面是 `crates/honor-app/src/native/` 下的原生 Win32/GDI+ 代码，图标与版本资源由 `build.rs` 调用 `windres`（GNU）或 `rc.exe`（MSVC）嵌入，不需要 Node.js、npm 或前端构建步骤。
 
 在仓库根目录运行：
 
@@ -279,9 +280,9 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 .\build.ps1
 ```
 
-构建产物位于 `dist\HonorMagicBookHelper.exe`。也可直接运行 `cargo build --release -p honor-app`，产物位于 `target\release\HonorMagicBookHelper.exe`。Windows GNU 工具链会在可执行文件旁生成 `WebView2Loader.dll`（`build.ps1` 会一并复制到 `dist\`），运行或部署时需与该 DLL 放在同一目录；MSVC 构建静态链接该加载器，发布包为单个 exe。运行 `.\verify.ps1` 会执行 `cargo test --workspace` 以及版本、静态 UI、特权任务/CLI 契约等脚本检查。
+构建产物位于 `dist\HonorMagicBookHelper.exe`。也可直接运行 `cargo build --release -p honor-app`，产物位于 `target\release\HonorMagicBookHelper.exe`。GNU 与 MSVC 工具链均生成单个 exe，不需要 `WebView2Loader.dll` 或其它随附 DLL。运行 `.\verify.ps1` 会执行 `cargo test --workspace` 以及版本、原生面板资产、特权任务/CLI 契约等脚本检查。
 
-代码分为 `honor-core`（无 Windows 依赖的协议、设置与状态）、`honor-platform`（Win32/WMI、特权任务与传感器）、`honor-devices`（显示、触控、钩子与壁纸）、`honor-audio`（音频后端）、`honor-net`（自更新与驱动目录）和 `honor-app`（Tauri 后端、托盘与界面宿主）。
+代码分为 `honor-core`（无 Windows 依赖的协议、设置与状态）、`honor-platform`（Win32/WMI、特权任务、传感器与 `OemWMIEvent`）、`honor-devices`（显示、色彩管线、护眼、触控、钩子与壁纸）、`honor-audio`（音频后端）、`honor-net`（自更新与驱动目录）和 `honor-app`（后端、事件/后台服务、原生 Win32 托盘与 GDI+ 面板宿主）。
 
 - **反馈机型兼容性 / 提 Issue**：欢迎提交 [Issue](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues) 或 Pull Request。反馈新机型支持情况时，建议在面板「设置」页运行一次**硬件兼容性自检**并附上报告。
 - 代码约定、架构规则与提交流程见 [`AGENTS.md`](AGENTS.md)。

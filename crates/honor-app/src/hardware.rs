@@ -42,8 +42,8 @@ fn session() -> WmiSession {
 
 fn parse_bool(value: &str) -> Option<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
-        "true" => Some(true),
-        "false" => Some(false),
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
         _ => None,
     }
 }
@@ -70,13 +70,17 @@ pub fn apply_core(argument: &str, value: &str) -> Result<(), ApplyError> {
         "--apply-lid-open-power-on" => apply_lid_open_power_on(value, false),
         "--apply-audio-profile" => apply_audio_profile(value),
         "--apply-microphone-scene" => apply_microphone_scene(value),
+        "--apply-camera-off" => apply_camera_off(value),
         "--apply-touchscreen-off" => apply_touchscreen_off(value),
         "--apply-honor-services" => apply_honor_services(value),
         "--apply-honor-security-sdk" => apply_honor_security_sdk(value),
+        "--grant-camera-access" => apply_grant_camera_access(),
+        "--grant-brightness-access" => apply_grant_brightness_access(),
         "--write-battery-report" => apply_write_battery_report(value),
         "--enable-diagnostic-policy" => {
             crate::services::enable_diagnostic_service().map_err(ApplyError::Failed)
         }
+        "--read-charger-watts" => apply_read_charger_watts(),
         "--read-sensors" => apply_read_sensors(value, false),
         _ => Err(ApplyError::Unparsed),
     }
@@ -100,9 +104,11 @@ pub fn set_core(argument: &str, value: &str) -> Result<(), ApplyError> {
         "--set-lid-open-power-on" => apply_lid_open_power_on(value, false),
         "--set-audio-profile" => apply_audio_profile(value),
         "--set-microphone-scene" => apply_microphone_scene(value),
+        "--set-camera-off" => apply_camera_off(value),
         "--set-touchscreen-off" => apply_touchscreen_off(value),
         "--set-honor-services" => apply_honor_services(value),
         "--set-honor-security-sdk" => apply_honor_security_sdk(value),
+        "--read-charger-watts" => apply_read_charger_watts(),
         "--read-sensors" => apply_read_sensors(value, false),
         _ => Err(ApplyError::Unparsed),
     }
@@ -551,6 +557,42 @@ fn apply_touchscreen_off(value: &str) -> Result<(), ApplyError> {
     let off = parse_bool(value).ok_or(ApplyError::Unparsed)?;
     honor_devices::input::TouchscreenController::set_off(off)
         .map_err(|error| ApplyError::failed(error.to_string()))
+}
+
+fn apply_camera_off(value: &str) -> Result<(), ApplyError> {
+    let off = parse_bool(value).ok_or(ApplyError::Unparsed)?;
+    crate::events::camera_mute_set_off_privileged(off).map_err(ApplyError::Failed)
+}
+
+fn apply_grant_camera_access() -> Result<(), ApplyError> {
+    if crate::uninstall::grant_camera_access() {
+        Ok(())
+    } else {
+        Err(ApplyError::failed("Could not grant camera switch access."))
+    }
+}
+
+fn apply_grant_brightness_access() -> Result<(), ApplyError> {
+    if crate::uninstall::grant_acpi_access() {
+        Ok(())
+    } else {
+        Err(ApplyError::failed("Could not grant Honor ACPI access."))
+    }
+}
+
+fn apply_read_charger_watts() -> Result<(), ApplyError> {
+    let mut wmi = session();
+    match sensors::read_charger_watts_session(&mut wmi) {
+        Some(watts) => {
+            if !store::write_u32(keys::LAST_CHARGER_WATTS, watts as u32) {
+                log::error("Could not store the charger wattage");
+            }
+        }
+        None => {
+            store::delete_value(keys::LAST_CHARGER_WATTS);
+        }
+    }
+    Ok(())
 }
 
 fn apply_read_sensors(value: &str, _persist: bool) -> Result<(), ApplyError> {

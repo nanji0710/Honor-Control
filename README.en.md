@@ -1,4 +1,4 @@
-# Honor MagicBook Helper — a lightweight open-source alternative to HONOR PC Manager
+# Honor Control — a lightweight open-source alternative to HONOR PC Manager
 
 [![Latest release](https://img.shields.io/github/v/release/rd-zzzz/Honor-MagicBook-Helper?label=Download)](https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/rd-zzzz/Honor-MagicBook-Helper/total)](https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases)
@@ -8,11 +8,11 @@
 
 [简体中文](README.md) | **English** | [Русский](README.ru.md)
 
-**Honor MagicBook Helper** talks to the laptop's BIOS directly to manage everyday HONOR MagicBook hardware controls (charge limit, keyboard backlight, smart/performance/HUNTER modes, GPU mode, fan noise mode and fan level, GPU overclock, refresh rate, eye comfort, touchpad, audio, and driver updates), so **HONOR PC Manager is not needed** (PC Manager's software-layer scheduling is not included). This project is based on [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper), with its hardware interface and tray foundation from upstream; this version is rewritten as a Rust workspace with a Tauri v2 backend and a static HTML/CSS/JS interface.
+**Honor Control** (the visible window and product name; the executable, scheduled task, registry keys and data folder keep the legacy `HonorMagicBookHelper` names so upgrades and existing task bindings stay compatible) talks to the laptop's BIOS directly to manage everyday HONOR MagicBook hardware controls (charge limit, keyboard backlight, smart/performance/HUNTER modes, GPU mode, fan noise mode and fan level, GPU overclock, refresh rate, eye comfort and colour modes, touchpad, audio, and driver updates), so **HONOR PC Manager is not needed** (PC Manager's software-layer scheduling is not included). This project is based on [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper), with its hardware interface and tray foundation from upstream; this version is rewritten as a Rust workspace with a native Win32/GDI+ control panel and no WebView2 dependency.
 
-- **Portable**: a single `HonorMagicBookHelper.exe` (MSVC release builds link the WebView2 loader statically; GNU builds also need the `WebView2Loader.dll` shipped beside the exe), with no installer and no .NET runtime. The interface uses the system WebView2 Runtime (usually present on Windows 11; on Windows 10 install Microsoft Edge WebView2 Runtime if it is missing).
-- **Lightweight**: a tray icon and a control panel that opens on demand. No background service.
-- **Modern interface**: an eight-page sidebar layout, customisable quick-access tiles, light and dark themes, and Simplified Chinese, English and Russian.
+- **Portable**: a single `HonorMagicBookHelper.exe` with no installer, no .NET runtime and no WebView2 Runtime or bundled DLLs.
+- **Lightweight**: one tray process and an on-demand native Win32 control panel; closing the panel destroys the window and releases GDI+ resources, tray idle memory is typically a few MB, and there are no background services or Chromium child processes.
+- **Modern native interface**: native Win32 + GDI+ custom-drawn panel with an eight-page sidebar, light/dark themes, Simplified Chinese/English/Russian, and clickable Overview quick tiles.
 - **No data collection**: no telemetry. It goes online only to check for updates and look up drivers; see [Network and privacy](#network-and-privacy).
 
 > [!NOTE]
@@ -37,18 +37,18 @@
 | Area | What it does | Where |
 | --- | --- | --- |
 | Battery & performance | Four charge limits (Off / Home 40–70% / Office 70–90% / Travel 95–100%), one-time 100% charge, battery health/cycle count via battery IOCTL and Windows battery report export, power on when lid opens; smart / performance / HUNTER modes; GPU mode (integrated / hybrid / discrete MUX, takes effect after a restart); fan noise mode; fan level (HNSDK); GPU overclock (HNSDK); CPU power and temperature limits (HNSDK through a staged helper); Windows power mode | Panel, command line |
-| Keyboard | Three backlight levels, auto-off timeout and schedule; F1–F12 hotkey mode (Fn lock); Windows key lock (Normal / Block standalone / Block all) and the Ctrl+Win toggle shortcut | Panel |
-| Display & eye care | Discovers all supported refresh rates (AC/battery auto-switch, skip fullscreen, or manual); Keep awake (prevent sleep with a timer); DDC/CI brightness sliders and sync for external monitors; three eye-comfort colour temperatures (system gamma curve) with HDR/automatic colour management detection | Panel |
+| Keyboard & function keys | Three backlight levels, auto-off timeout and schedule; F1–F12 hotkey mode (Fn lock); function-key remapping (F7/F8/F10/F12/Fn+R/YOYO); firmware `OemWMIEvent` keys, microphone mute/LED and camera switch; Windows key lock (Normal / Block standalone / Block all) and the Ctrl+Win toggle shortcut | Panel, function keys |
+| Display & eye care | Discovers all supported refresh rates (AC/battery auto-switch, skip fullscreen, or manual); Keep awake (prevent sleep with a timer); DDC/CI brightness sliders and sync for external monitors; three eye-comfort temperatures, schedule and natural-light rhythm; 3D LUT (IGCL / AMD LUT) colour modes and e-book/comfort screen modes; HDR/automatic colour management detection | Panel |
 | Touch | Touchpad gestures (edge swipes for brightness/volume, two-finger panel gesture, corner presses to minimise or close windows, closing only the current tab in tabbed browsers such as Edge and Chrome); pressure sensitivity and vibration strength on older force pads; dedicated touchscreen toggle | Panel |
 | Audio | Vendor-based speaker profiles when a backend is detected (Nahimic / HONOR Histen with Awinic / standalone Awinic / DTS:X Ultra) and microphone pickup (Realtek / Senary / ForteMedia); call noise reduction appears only when a supported backend is detected | Panel |
-| System status & quick access | CPU temperature/load/power, fan speed, battery temperature and charge/discharge power, memory, GPU VRAM/temperature/utilization/power (NVML), network speed, and customisable quick-access tiles on the Overview page | Overview page |
+| System status & quick access | CPU temperature/load/power, fan speed, battery temperature and charge/discharge power, memory, GPU VRAM/temperature/utilization/power (NVML read in a short-lived helper so the UI process stays light), network speed, and Overview quick tiles | Overview page |
 | HONOR services | Disable or restore HONOR PC Manager background services and QiAnXin protection (risky actions ask for confirmation) | Panel |
 | Drivers & BIOS | Look up BIOS/driver updates in HONOR's official catalogue, download with verification; export/import third-party driver backups | Drivers & BIOS page |
-| Utilities & settings | Hardware compatibility self-test, light/dark interface and Windows theme switch, wallpaper sync, three-language UI, always-on-top, start with Windows, application self-update, cleanup and uninstall | Settings page |
+| Utilities & settings | Hardware compatibility self-test, light/dark interface and Windows theme switch, wallpaper sync, three-language UI, always-on-top, start with Windows, Windows power-mode auto-switch and low-battery/low-power-charger alerts, background update checks, application self-update, cleanup and uninstall (revokes camera/ACPI ACL grants and cleans touchscreen state) | Settings page, tray menu |
 
-A feature appears only when the model or vendor backend supports it (for example, a model without a pressure-sensitive touchpad hides pressure and vibration, and audio cards are hidden when no backend is found). **Charge limit, keyboard backlight and performance modes** are the exception: they are always shown, and on unsupported models the BIOS rejects the change with the reason logged. Hardware hotkeys, camera/microphone mute and colour modes that have not been ported yet are also hidden; see [Known limitations](#known-limitations).
+A feature appears only when the model or vendor backend supports it (for example, a model without a pressure-sensitive touchpad hides pressure and vibration, audio cards are hidden when no backend is found, and colour/screen-mode cards are hidden without an IGCL/AMD LUT pipeline). **Charge limit, keyboard backlight and performance modes** are the exception: they are always shown, and on unsupported models the BIOS rejects the change with the reason logged.
 
-**Open the panel**: the app lives in the system tray. Left-click the tray icon to open the control panel; the close button hides the window back to the tray. Right-click for a menu with **Open panel** and **Quit**. The panel is a Tauri/WebView2 window with a sidebar for Overview, Battery & performance, Keyboard & touch, Display & eye care, Audio, HONOR services, Settings, and Drivers & BIOS. The title bar can switch the interface theme, toggle always-on-top and minimise. Cards show operation results, and risky actions open a confirmation dialog first. The interface supports Simplified Chinese, English and Russian, follows the system language by default, and offers light and dark themes.
+**Open the panel**: the app lives in the system tray. Left-click the tray icon to open the native control panel; the close button destroys the panel window and returns to the tray (it is recreated on the next open). Right-click for the full menu: performance modes, charge limit, keyboard backlight and Fn mode, eye comfort and refresh rate, keep awake, touchscreen, start with Windows, update check, log folder, self-test, clean up and exit, and quit. The panel is a native Win32/GDI+ window (no WebView2) with a sidebar for Overview, Battery & performance, Keyboard & touch, Display & eye care, Audio, HONOR services, Settings, and Drivers & BIOS. The top bar shows the title, battery state and minimise/maximise/close buttons. Cards show operation results, and risky actions open a confirmation dialog first. The interface supports Simplified Chinese, English and Russian, follows the system language by default, and offers light and dark themes.
 
 The **Quick access** section on the Overview page defaults to six tiles: battery protection, performance mode, refresh rate, eye comfort, keyboard backlight and Windows light/dark mode. Click a tile to switch or cycle its setting, or use its arrow to open the corresponding page. Click **Edit** to add or remove tiles, move them with the left/right arrows, or restore the defaults; up to eight tiles are allowed, and `Esc` leaves edit mode. Switching refresh rate from the tile only changes the current rate and does not change the saved AC/battery rules for automatic switching, so the next power transition still follows the saved rule.
 
@@ -57,7 +57,6 @@ The **Quick access** section on the Overview page defaults to six tiles: battery
 ### System requirements
 
 - Windows 10 or 11 (x64)
-- Microsoft Edge WebView2 Runtime (usually included on Windows 11; install it on Windows 10 if missing)
 - An HONOR MagicBook laptop
 - HONOR PC Manager is **not** needed. If installed, uninstalling its main program is recommended (HONOR drivers can stay), otherwise both apps compete for the same hardware controls.
 
@@ -83,7 +82,7 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 
 ## Function keys
 
-The firmware `OemWMIEvent` event service has not been ported to this version, so F3, F7, F8, F10, YOYO, Fn+R, Fn+P, Fn+Space and similar function keys do not trigger actions in this app. The UI also hides hotkey remapping and the camera/microphone mute sections. Open the panel from the tray to change settings.
+This version implements the firmware `OemWMIEvent` event service: F3 toggles the touchscreen, F7 mutes the microphone and updates its LED, F8 switches the camera, F10/YOYO open the panel, F12 takes a screenshot, Fn+R cycles the refresh rate, Fn+Space cycles keyboard backlight, and media keys plus hotkey remapping are supported (F7/F8/F10/F12/Fn+R/YOYO actions can be changed on the Keyboard page). Fn+P remains handled by firmware/Windows and is not software-remappable. Camera/microphone mute and hotkey cards appear only when the firmware or driver supports them.
 
 Keyboard-related features that still work:
 
@@ -113,6 +112,7 @@ The app has no telemetry and never sends serial numbers or unique device IDs. Ev
 | When | Connects to | Why |
 | --- | --- | --- |
 | When you click **Check for updates** or **Install update** on the Settings page | GitHub Releases | Checks for a new app version and downloads the update; uses the system proxy when configured and falls back to a direct connection if the proxy cannot carry the request |
+| About 2 minutes after startup, then every 6 hours for background update checks | GitHub Releases | Only queries the latest version to show a hint in the tray and Settings; does not download or upload device information |
 | When you open the Drivers & BIOS page and refresh or check for updates | HONOR update platform `update.platform.hihonorcloud.com`, `update.hihonorcdn.com`, and support sites `selfservice-{ap,eu,cn}.honor.com` | Sends model name, region code, installed driver/BIOS versions, language and OS version to look up updates |
 | When you click Download for a driver | The addresses above and official HONOR download domains | Downloads the file |
 
@@ -146,7 +146,7 @@ Two common reasons:
 <summary><b>Why are some cards or switches missing?</b></summary>
 <br>
 
-Your model or audio backend does not support the feature, or it has not been ported to the Rust version yet, so the UI hides it. Charge limit, keyboard backlight and performance modes always appear, and unsupported operations fail with the reason written to the log. See [Known limitations](#known-limitations) for features not ported yet.
+Your model or audio backend does not support the feature, or it is unavailable on the current GPU/driver, so the UI hides it. Charge limit, keyboard backlight and performance modes always appear, and unsupported operations fail with the reason written to the log. See [Known limitations](#known-limitations).
 </details>
 
 <details>
@@ -167,7 +167,7 @@ Windows battery reports require the **Diagnostic Policy Service**, which some sy
 <summary><b>Why do F10, F7, F8 and other function keys do nothing?</b></summary>
 <br>
 
-The firmware `OemWMIEvent` event service has not been ported to this version, so those keys are not intercepted; open the panel from the tray instead. Fn lock (F1–F12 mode) and Windows key lock are unaffected and remain on the Keyboard & touch page.
+Check that Windows exposes the `OemWMIEvent` class and that hotkey remapping on the Keyboard & touch page is not set to “None”. If HONOR PC Manager background services are still running they may consume the firmware event first. Fn lock (F1–F12 mode) and Windows key lock are on the same page.
 </details>
 
 <details>
@@ -195,9 +195,9 @@ To remove only the **privileged task**, run `HonorMagicBookHelper.exe --uninstal
 ## Known limitations
 
 - **Limited tested models**: Tested in full only on HONOR MagicBook Pro 14 2026 (`ZQC-P`, BIOS 1.12); feature support on other models depends on BIOS.
-- **Hardware hotkeys, camera and microphone mute**: the firmware `OemWMIEvent` service has not been ported, so F3/F7/F8/F10/YOYO/Fn+P/Fn+R and similar keys do nothing in this app; hotkey remapping and camera/microphone mute sections are hidden. Fn lock, touchpad gestures and Windows key lock still work.
-- **Colour modes, screen modes and natural light**: the 3D LUT (IGCL / AMD LUT) colour pipeline and display modes (e-book / comfort display) have not been ported, and their cards are hidden; eye comfort keeps only the three-temperature gamma curve. Eye comfort has no effect while HDR or Windows automatic colour management is on, and the page shows the active state.
-- **Power-mode auto-switch and alerts**: Windows power-mode auto-switching and low-battery/low-power-charger notification cards are not wired to background triggers yet; the UI stores the preferences, but this version does not switch automatically or show notifications.
+- **Hardware hotkeys and camera/microphone mute**: depends on the firmware `OemWMIEvent` class and HONOR's camera privacy filter driver (`ASvidDMFT`); when the event class, driver or permissions are missing the corresponding cards are hidden, and Fn+P is not software-remappable. Fn lock, touchpad gestures and Windows key lock are unaffected.
+- **Colour modes, screen modes and natural light**: 3D LUT colour modes and e-book/comfort screen modes need the Intel IGCL 3D LUT pipeline (`ControlLib.dll`) or the AMD ADL white-point backend and are hidden when unavailable (for example on NVIDIA discrete-only setups); natural light needs readable internal brightness WMI. Eye comfort has no effect while HDR or Windows automatic colour management is on, and the page shows the active state.
+- **Power-mode auto-switch and alerts**: auto-switching applies only while Windows uses the Balanced power plan; low-battery and low-power-charger alerts depend on battery/charger readings and do not raise false alarms when charger wattage is unreadable.
 - **Screen care & AI defocus eye protection not included**: the first is not shown by PC Manager on the tested model; the second requires a permanent full-screen background process, which goes against this app's no-background-service design.
 - **TurboX software layer**: Disabling PC Manager keeps BIOS/EC and Intel IPF/DTT active, but stops PC Manager's software-layer power policies—see [FAQ](#faq).
 - **Audio limits**: speaker profiles support Nahimic, HONOR Histen (paired with Awinic), standalone Awinic, and DTS:X Ultra (`DtsApo4Service` local RPC), and may require restarting playback in some players to take effect; microphone pickup supports Realtek, Senary (Elevoc local RPC / native `IPropertyStore`), and ForteMedia (`FMAPOService` local RPC); call noise reduction appears only when a supported backend is detected, and some backends still need wider hardware verification. Unsupported models hide these cards automatically.
@@ -271,7 +271,7 @@ The app uses the following arguments internally.
 
 ## Developers and feedback
 
-You need a Rust toolchain and PowerShell 7. The Windows GNU toolchain needs WinLibs MinGW on `PATH` (`build.ps1` tries to add `~/.cargo/bin` and `~/.winlibs/mingw64/bin`); an MSVC toolchain with Visual Studio Build Tools also works. The UI is static HTML/CSS/JS under `ui/`, embedded in the exe by Tauri v2; Node.js, npm and a frontend build step are not required.
+You need a Rust toolchain and PowerShell 7. The Windows GNU toolchain needs WinLibs MinGW on `PATH` (`build.ps1` tries to add `~/.cargo/bin` and `~/.winlibs/mingw64/bin`); an MSVC toolchain with Visual Studio Build Tools also works. The UI is native Win32/GDI+ code under `crates/honor-app/src/native/`; the icon and version resource are embedded by `build.rs` through `windres` (GNU) or `rc.exe` (MSVC). Node.js, npm and a frontend build step are not required.
 
 From the repository root, run:
 
@@ -279,9 +279,9 @@ From the repository root, run:
 .\build.ps1
 ```
 
-The output binary is `dist\HonorMagicBookHelper.exe`. Alternatively run `cargo build --release -p honor-app`, which produces `target\release\HonorMagicBookHelper.exe`. The Windows GNU toolchain also emits `WebView2Loader.dll` next to the executable (`build.ps1` copies it to `dist\`), so keep both files together when running or deploying GNU builds; MSVC builds link that loader statically and produce a single exe for release. Run `.\verify.ps1` to execute `cargo test --workspace` plus script checks for version consistency, static UI assets and privileged-task/CLI contracts.
+The output binary is `dist\HonorMagicBookHelper.exe`. Alternatively run `cargo build --release -p honor-app`, which produces `target\release\HonorMagicBookHelper.exe`. Both GNU and MSVC toolchains produce a single exe with no `WebView2Loader.dll` or other bundled DLL. Run `.\verify.ps1` to execute `cargo test --workspace` plus script checks for version consistency, native panel assets and privileged-task/CLI contracts.
 
-The workspace is split into `honor-core` (Windows-free protocol, settings and state), `honor-platform` (Win32/WMI, privileged task and sensors), `honor-devices` (display, touch, hooks and wallpaper), `honor-audio` (audio backends), `honor-net` (self-update and driver catalogue) and `honor-app` (Tauri backend, tray and UI host).
+The workspace is split into `honor-core` (Windows-free protocol, settings and state), `honor-platform` (Win32/WMI, privileged task, sensors and `OemWMIEvent`), `honor-devices` (display, colour pipeline, eye care, touch, hooks and wallpaper), `honor-audio` (audio backends), `honor-net` (self-update and driver catalogue) and `honor-app` (backend, events/background services, native Win32 tray and GDI+ panel host).
 
 - **Model compatibility & issues**: [Issues](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues) and Pull Requests are welcome. When reporting compatibility on another MagicBook model, please run the **hardware compatibility self-test** on the Settings page and attach the report.
 - Code conventions, architecture rules, and commit workflow: [`AGENTS.md`](AGENTS.md) (in Chinese).

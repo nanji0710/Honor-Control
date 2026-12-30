@@ -32,10 +32,5 @@ if (-not (Test-Path $built)) {
 Remove-Item $output -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 Copy-Item $built (Join-Path $output 'HonorMagicBookHelper.exe')
-# GNU toolchains link WebView2Loader.dll dynamically; MSVC embeds it statically.
-$loader = Join-Path $root 'target\release\WebView2Loader.dll'
-if (Test-Path $loader) {
-    Copy-Item $loader (Join-Path $output 'WebView2Loader.dll')
-}
 
 Write-Host "Done: $output\HonorMagicBookHelper.exe"

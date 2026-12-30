@@ -1439,8 +1439,10 @@ mod platform {
         DISP_CHANGE_SUCCESSFUL,
     };
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoUninitialize, CLSCTX_INPROC_SERVER,
-        COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
+        CoCreateInstance, CoInitializeEx, CoInitializeSecurity, CoSetProxyBlanket, CoUninitialize,
+        CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_DEFAULT,
+        RPC_C_AUTHN_LEVEL_PKT_PRIVACY, RPC_C_IMP_LEVEL_IMPERSONATE,
     };
     use windows::Win32::System::Variant::{
         VariantClear, VARIANT, VARIANT_0_0, VT_BOOL, VT_BSTR, VT_I1, VT_I2, VT_I4, VT_I8, VT_INT,
@@ -2191,7 +2193,7 @@ mod platform {
                         10,
                         0,
                         PCWSTR::null(),
-                        RPC_C_AUTHN_LEVEL_CALL,
+                        RPC_C_AUTHN_LEVEL_PKT_PRIVACY,
                         RPC_C_IMP_LEVEL_IMPERSONATE,
                         None,
                         EOAC_NONE,
@@ -2394,6 +2396,20 @@ mod platform {
     fn wmi_worker_loop(receiver: std::sync::mpsc::Receiver<WmiCommand>) {
         // The cached COM objects belong to this MTA worker thread only.
         let _com = ComGuard::init_mta();
+        static COM_SECURITY: std::sync::Once = std::sync::Once::new();
+        COM_SECURITY.call_once(|| unsafe {
+            let _ = CoInitializeSecurity(
+                None,
+                -1,
+                None,
+                None,
+                RPC_C_AUTHN_LEVEL_DEFAULT,
+                RPC_C_IMP_LEVEL_IMPERSONATE,
+                None,
+                EOAC_NONE,
+                None,
+            );
+        });
         let mut state: Option<WmiBrightnessState> = None;
         while let Ok(command) = receiver.recv() {
             match command {

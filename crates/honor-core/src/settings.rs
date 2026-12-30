@@ -84,6 +84,7 @@ pub mod keys {
     pub const EYE_CARE_ENABLED: &str = "EyeCareEnabled";
     pub const EYE_CARE_TEMPERATURE: &str = "EyeCareTemperature";
     pub const EYE_CARE_SCHEDULE_ENABLED: &str = "EyeCareScheduleEnabled";
+    pub const EYE_CARE_SCHEDULE_MODE: &str = "EyeCareScheduleMode";
     pub const EYE_CARE_ON_HOUR: &str = "EyeCareOnHour";
     pub const EYE_CARE_OFF_HOUR: &str = "EyeCareOffHour";
     pub const EYE_CARE_NATURAL_LIGHT: &str = "EyeCareNaturalLight";

@@ -44,36 +44,54 @@ $versionMatch = [regex]::Match($cargoToml, '(?ms)\[workspace\.package\].*?^versi
 Assert-True $versionMatch.Success 'Cargo.toml must declare [workspace.package] version'
 $version = $versionMatch.Groups[1].Value
 
-$tauriConfig = Get-Content (Join-Path $root 'crates\honor-app\tauri.conf.json') -Raw | ConvertFrom-Json
-Assert-True ([string]$tauriConfig.version -eq $version) "tauri.conf.json version $($tauriConfig.version) must match Cargo.toml $version"
-Assert-True ([string]$tauriConfig.productName -eq 'HonorMagicBook Helper') 'tauri.conf.json productName changed'
+$appManifest = Get-Content (Join-Path $root 'crates\honor-app\Cargo.toml') -Raw
+Assert-True (-not ($appManifest -match '(?m)^\s*tauri\s*=')) 'honor-app must not depend on Tauri/WebView2'
+Assert-True (-not (Test-Path (Join-Path $root 'crates\honor-app\tauri.conf.json'))) 'tauri.conf.json must stay removed'
 
 $notes = Get-Content (Join-Path $root 'RELEASE_NOTES.md')
 $firstSection = $notes | Where-Object { $_.StartsWith('## ') } | Select-Object -First 1
 Assert-True ($null -ne $firstSection -and $firstSection.Contains($version)) "RELEASE_NOTES.md first section must name $version"
 
 # ---------------------------------------------------------------------------
-# 3. Static UI assets and self-contained frontend
+# 3. Native panel assets and self-contained UI
 # ---------------------------------------------------------------------------
-$requiredUi = @(
-    'ui\index.html', 'ui\styles\tokens.css', 'ui\styles\base.css', 'ui\styles\components.css',
-    'ui\styles\pages.css', 'ui\styles\responsive.css', 'ui\js\api.js', 'ui\js\app.js',
-    'ui\js\i18n.js', 'ui\js\ui.js', 'ui\js\icons.js', 'ui\js\pages\index.js',
-    'ui\js\pages\overview.js', 'ui\js\pages\power.js', 'ui\js\pages\keyboard.js',
-    'ui\js\pages\display.js', 'ui\js\pages\audio.js', 'ui\js\pages\services.js',
-    'ui\js\pages\settings.js', 'ui\js\pages\drivers.js'
+$requiredNative = @(
+    'crates\honor-app\src\native\mod.rs',
+    'crates\honor-app\src\native\gfx.rs',
+    'crates\honor-app\src\native\theme.rs',
+    'crates\honor-app\src\native\widgets.rs',
+    'crates\honor-app\src\native\i18n.rs',
+    'crates\honor-app\src\native\pages\mod.rs',
+    'crates\honor-app\src\native\pages\overview.rs',
+    'crates\honor-app\src\native\pages\power.rs',
+    'crates\honor-app\src\native\pages\keyboard.rs',
+    'crates\honor-app\src\native\pages\display.rs',
+    'crates\honor-app\src\native\pages\audio.rs',
+    'crates\honor-app\src\native\pages\services.rs',
+    'crates\honor-app\src\native\pages\settings.rs',
+    'crates\honor-app\src\native\pages\drivers.rs',
+    'crates\honor-app\src\notifications.rs',
+    'crates\honor-app\src\tray.rs',
+    'crates\honor-app\src\background.rs',
+    'crates\honor-app\src\events.rs',
+    'crates\honor-app\src\uninstall.rs',
+    'crates\honor-devices\src\color.rs',
+    'crates\honor-devices\src\eyecare.rs',
+    'crates\honor-platform\src\wmi_events.rs'
 )
-foreach ($file in $requiredUi) {
-    Assert-True (Test-Path (Join-Path $root $file)) "missing UI asset $file"
+foreach ($file in $requiredNative) {
+    Assert-True (Test-Path (Join-Path $root $file)) "missing native UI/backend asset $file"
 }
-$uiFiles = Get-ChildItem (Join-Path $root 'ui') -Recurse -File
-$uiUrls = $uiFiles | Select-String -Pattern 'https?://' -SimpleMatch:$false
-Assert-True ($null -eq $uiUrls -or @($uiUrls).Count -eq 0) 'UI must not load external URLs or CDN assets'
-$indexText = Get-Content (Join-Path $root 'ui\index.html') -Raw
-Assert-True ($indexText.Contains('type="module"')) 'index.html must load the ES-module frontend'
-
-foreach ($id in @('overview', 'power', 'keyboard', 'display', 'audio', 'services', 'settings', 'drivers')) {
-    Assert-Contains 'ui\js\pages\index.js' $id "page module $id"
+Assert-Contains 'crates\honor-app\src\native\i18n.rs' 'Honor Control' 'visible product name'
+Assert-Contains 'crates\honor-app\src\native\mod.rs' 'w!("Honor Control")' 'native window title'
+Assert-Contains 'crates\honor-app\src\notifications.rs' 'w!("Honor Control")' 'native notification title'
+Assert-True (-not (Test-Path (Join-Path $root 'ui'))) 'static WebView UI must stay removed'
+$nativeFiles = Get-ChildItem (Join-Path $root 'crates\honor-app\src\native') -Recurse -File
+$nativeUrls = $nativeFiles | Select-String -Pattern 'https?://' -SimpleMatch:$false
+Assert-True ($null -eq $nativeUrls -or @($nativeUrls).Count -eq 0) 'native UI must not load external URLs or CDN assets'
+foreach ($page in @('overview', 'power', 'keyboard', 'display', 'audio', 'services', 'settings', 'drivers')) {
+    Assert-Contains 'crates\honor-app\src\native\pages\mod.rs' "`"$page`"" "native page $page"
+    Assert-Contains 'crates\honor-app\src\native\mod.rs' "id: `"$page`"" "navigation entry $page"
 }
 
 # ---------------------------------------------------------------------------
@@ -103,7 +121,8 @@ foreach ($flag in @(
     '--enable-diagnostic-policy', '--export-drivers', '--import-drivers',
     '--install-privileged-tasks', '--uninstall-privileged-tasks', '--remove-privileged-task',
     '--run-pending-hardware-command', '--gpu-mode-helper', '--cpu-power-limits-helper',
-    '--restart-after'
+    '--restart-after', '--grant-camera-access', '--grant-brightness-access',
+    '--apply-camera-off', '--set-camera-off', '--read-charger-watts'
 )) {
     $found = Get-ChildItem (Join-Path $root 'crates') -Recurse -Include *.rs |
         Select-String -SimpleMatch $flag | Select-Object -First 1
@@ -120,5 +139,6 @@ Assert-True ((Get-Content (Join-Path $root 'Cargo.toml') -Raw).Contains('license
 Assert-True ((Get-Content (Join-Path $root 'LICENSE') -Raw).Contains('Wintego')) 'LICENSE must retain the Wintego copyright'
 $manifest = Get-Content (Join-Path $root 'Cargo.toml') -Raw
 Assert-True (-not $manifest.Contains('console = true')) 'release exe must use the Windows GUI subsystem'
+Assert-Contains 'crates\honor-app\build.rs' 'Honor Control' 'resource display name'
 
 Write-Host "verify.ps1 passed: $script:Checks checks plus cargo test --workspace (version $version)"

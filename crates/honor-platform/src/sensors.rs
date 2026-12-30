@@ -12,6 +12,9 @@ use crate::wmi::{WmiError, WmiSession};
 // Read commands (low word; index/zone lives in bits 16-23).
 pub const FAN_SPEED_GET_COMMAND: u64 = 0x0000_0802;
 pub const TEMPERATURE_GET_COMMAND: u64 = 0x0000_0202;
+pub const CHARGER_CONTRACT_GET_COMMAND: u64 = 0x0000_0902;
+pub const CHARGER_CONTRACT_PORT1_VOLTAGE_ALT_COMMAND: u64 = 0x0000_1902;
+pub const CHARGER_200W_FLAG_GET_COMMAND: u64 = 0x0000_3C06;
 pub const KEYBOARD_BACKLIGHT_MODE_GET_COMMAND: u64 = 0x0000_1306;
 pub const KEYBOARD_BACKLIGHT_TIMEOUT_GET_COMMAND: u64 = 0x0000_1206;
 pub const BATTERY_THRESHOLDS_GET_COMMAND: u64 = 0x0000_1103;
@@ -348,6 +351,52 @@ pub fn parse_signed_temperature(output: &[u8]) -> Option<i32> {
     }
 }
 
+/// Parses the USB-PD charger contract word (bytes 0 status, 1 sign flag,
+/// 2-3 little-endian magnitude), matching `HardwareSdk.dll` and
+/// `HardwareSensorController.ParseSignedWord`.
+pub fn parse_signed_word(output: &[u8]) -> i32 {
+    if output.len() < 4 || output[0] != 0 {
+        return 0;
+    }
+    let magnitude = i32::from(output[2]) | (i32::from(output[3]) << 8);
+    if output[1] == 1 {
+        -magnitude
+    } else {
+        magnitude
+    }
+}
+
+/// Computes the charger wattage from raw WMI responses: the 200 W adapter flag
+/// wins, otherwise the best positive `millivolts * milliamps` across port 0 and
+/// port 1 (with the alternate port-1 voltage command) is rounded to watts.
+pub fn compute_charger_watts_from_readings(
+    flag: Option<&[u8]>,
+    port0_voltage: Option<&[u8]>,
+    port0_current: Option<&[u8]>,
+    port1_voltage: Option<&[u8]>,
+    port1_current: Option<&[u8]>,
+    port1_alt_voltage: Option<&[u8]>,
+) -> Option<i32> {
+    if let Some(watts) = flag.and_then(honor_core::snapshot::parse_charger_200w_flag) {
+        return Some(watts);
+    }
+    let mut best: i64 = 0;
+    let port0_millivolts = port0_voltage.map(parse_signed_word).unwrap_or(0);
+    let port0_milliamps = port0_current.map(parse_signed_word).unwrap_or(0);
+    if port0_millivolts > 0 && port0_milliamps > 0 {
+        best = best.max(i64::from(port0_millivolts) * i64::from(port0_milliamps));
+    }
+    let port1_millivolts = match port1_voltage.map(parse_signed_word).unwrap_or(0) {
+        0 => port1_alt_voltage.map(parse_signed_word).unwrap_or(0),
+        value => value,
+    };
+    let port1_milliamps = port1_current.map(parse_signed_word).unwrap_or(0);
+    if port1_millivolts > 0 && port1_milliamps > 0 {
+        best = best.max(i64::from(port1_millivolts) * i64::from(port1_milliamps));
+    }
+    honor_core::snapshot::compute_charger_watts(best)
+}
+
 /// Both charge thresholds arrive in one `11 03` response.
 pub fn parse_charge_thresholds(output: &[u8]) -> (Option<i32>, Option<i32>) {
     let start = if output.len() > 1 {
@@ -438,6 +487,43 @@ pub fn read_cpu_temperature(session: &mut WmiSession) -> Result<Option<i32>, Wmi
 
 pub fn read_battery_temperature(session: &mut WmiSession) -> Result<Option<i32>, WmiError> {
     read_temperature(session, 0x0E)
+}
+
+/// Reads the negotiated USB-PD charger contract once on demand (boot on AC or
+/// plug-in), never on routine sensor polls. Mirrors
+/// `HardwareSensorController.ReadChargerWatts`.
+pub fn read_charger_watts_session(session: &mut WmiSession) -> Option<i32> {
+    let flag = session.call(CHARGER_200W_FLAG_GET_COMMAND).ok();
+    if let Some(watts) = flag
+        .as_deref()
+        .and_then(honor_core::snapshot::parse_charger_200w_flag)
+    {
+        return Some(watts);
+    }
+    let read = |session: &mut WmiSession, command: u64| session.call(command).ok();
+    let port0_voltage = read(session, CHARGER_CONTRACT_GET_COMMAND);
+    let port0_current = read(session, CHARGER_CONTRACT_GET_COMMAND | (0x10u64 << 16));
+    let port1_voltage = read(session, CHARGER_CONTRACT_GET_COMMAND | (1u64 << 16));
+    let port1_alt_voltage =
+        if port1_voltage.as_deref().map(parse_signed_word).unwrap_or(0) == 0 {
+            read(session, CHARGER_CONTRACT_PORT1_VOLTAGE_ALT_COMMAND)
+        } else {
+            None
+        };
+    let port1_current = read(session, CHARGER_CONTRACT_GET_COMMAND | ((1u64 | 0x10) << 16));
+    compute_charger_watts_from_readings(
+        flag.as_deref(),
+        port0_voltage.as_deref(),
+        port0_current.as_deref(),
+        port1_voltage.as_deref(),
+        port1_current.as_deref(),
+        port1_alt_voltage.as_deref(),
+    )
+}
+
+pub fn read_charger_watts() -> Option<i32> {
+    let mut session = WmiSession::new();
+    read_charger_watts_session(&mut session)
 }
 
 pub fn read_battery_thresholds(
@@ -793,6 +879,111 @@ mod tests {
         assert_eq!(parse_signed_temperature(&[0, 0]), None);
         assert_eq!(normalize_cpu_temperature(Some(0)), None);
         assert_eq!(normalize_cpu_temperature(Some(42)), Some(42));
+    }
+
+    fn signed_word(value: i32) -> Vec<u8> {
+        let negative = value < 0;
+        let magnitude = value.unsigned_abs() as u16;
+        vec![
+            0,
+            if negative { 1 } else { 0 },
+            (magnitude & 0xFF) as u8,
+            (magnitude >> 8) as u8,
+        ]
+    }
+
+    #[test]
+    fn signed_word_matches_csharp_parse() {
+        assert_eq!(parse_signed_word(&[0, 0, 0x34, 0x12]), 0x1234);
+        assert_eq!(parse_signed_word(&[0, 1, 0x34, 0x12]), -0x1234);
+        assert_eq!(parse_signed_word(&[1, 0, 0x34, 0x12]), 0);
+        assert_eq!(parse_signed_word(&[0, 0, 0x34]), 0);
+        assert_eq!(parse_signed_word(&[]), 0);
+        // Only byte 1 == 1 marks a negative reading.
+        assert_eq!(parse_signed_word(&[0, 2, 0x34, 0x12]), 0x1234);
+    }
+
+    #[test]
+    fn charger_watts_readings_use_flag_and_best_port() {
+        assert_eq!(CHARGER_CONTRACT_GET_COMMAND, 0x0000_0902);
+        assert_eq!(CHARGER_CONTRACT_PORT1_VOLTAGE_ALT_COMMAND, 0x0000_1902);
+        assert_eq!(CHARGER_200W_FLAG_GET_COMMAND, 0x0000_3C06);
+
+        let flag_200 = [0u8, 1];
+        assert_eq!(
+            compute_charger_watts_from_readings(
+                Some(&flag_200),
+                Some(&signed_word(20_000)),
+                Some(&signed_word(3_000)),
+                None,
+                None,
+                None,
+            ),
+            Some(200)
+        );
+        // 20 V * 3.25 A = 65 W on port 0.
+        assert_eq!(
+            compute_charger_watts_from_readings(
+                None,
+                Some(&signed_word(20_000)),
+                Some(&signed_word(3_250)),
+                None,
+                None,
+                None,
+            ),
+            Some(65)
+        );
+        // Port 0 is idle; port 1 falls back to the alternate voltage command.
+        assert_eq!(
+            compute_charger_watts_from_readings(
+                Some(&[0, 0]),
+                Some(&signed_word(0)),
+                Some(&signed_word(3_000)),
+                Some(&signed_word(0)),
+                Some(&signed_word(3_000)),
+                Some(&signed_word(15_000)),
+            ),
+            Some(45)
+        );
+        // Port 1 primary voltage wins when nonzero; the larger port contract wins.
+        assert_eq!(
+            compute_charger_watts_from_readings(
+                None,
+                Some(&signed_word(9_000)),
+                Some(&signed_word(3_000)),
+                Some(&signed_word(20_000)),
+                Some(&signed_word(5_000)),
+                Some(&signed_word(5_000)),
+            ),
+            Some(100)
+        );
+        // Negative readings, failed reads and implausible wattage yield None.
+        assert_eq!(
+            compute_charger_watts_from_readings(
+                Some(&[1, 1]),
+                Some(&signed_word(-20_000)),
+                Some(&signed_word(3_000)),
+                Some(&signed_word(5_000)),
+                Some(&signed_word(-3_000)),
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            compute_charger_watts_from_readings(
+                None,
+                Some(&signed_word(50_000)),
+                Some(&signed_word(10_000)),
+                None,
+                None,
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            compute_charger_watts_from_readings(None, None, None, None, None, None),
+            None
+        );
     }
 
     #[test]

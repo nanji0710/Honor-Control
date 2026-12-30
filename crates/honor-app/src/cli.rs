@@ -87,7 +87,8 @@ pub fn parse(args: &[String]) -> CliAction {
         | "--apply-performance-tuning"
         | "--apply-cpu-power-limits"
         | "--apply-gpu-overclock"
-        | "--apply-bios-color-profile" => CliAction::Apply {
+        | "--apply-bios-color-profile"
+        | "--read-charger-watts" => CliAction::Apply {
             argument: flag.to_string(),
             value,
         },
@@ -155,6 +156,46 @@ mod tests {
         assert_eq!(
             parse(&args(&["app", "--bogus"])),
             CliAction::Unknown("--bogus".into())
+        );
+    }
+
+    #[test]
+    fn parses_camera_charger_and_grant_flags() {
+        assert_eq!(
+            parse(&args(&["app", "--set-camera-off", "true"])),
+            CliAction::Set {
+                argument: "--set-camera-off".into(),
+                value: "true".into()
+            }
+        );
+        assert_eq!(
+            parse(&args(&["app", "--apply-camera-off", "false"])),
+            CliAction::Apply {
+                argument: "--apply-camera-off".into(),
+                value: "false".into()
+            }
+        );
+        assert_eq!(
+            parse(&args(&["app", "--read-charger-watts", "1"])),
+            CliAction::Apply {
+                argument: "--read-charger-watts".into(),
+                value: "1".into()
+            }
+        );
+        assert_eq!(
+            parse(&args(&["app", "--read-charger-watts"])),
+            CliAction::Apply {
+                argument: "--read-charger-watts".into(),
+                value: String::new()
+            }
+        );
+        assert_eq!(
+            parse(&args(&["app", "--grant-camera-access", "1"])),
+            CliAction::GrantCameraAccess(Some("1".into()))
+        );
+        assert_eq!(
+            parse(&args(&["app", "--grant-brightness-access", "1"])),
+            CliAction::GrantBrightnessAccess(Some("1".into()))
         );
     }
 }
