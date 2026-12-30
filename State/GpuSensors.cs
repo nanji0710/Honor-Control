@@ -6,7 +6,8 @@ internal readonly record struct GpuSensorValues(
     long? MemoryUsedBytes,
     long? MemoryTotalBytes,
     int? TemperatureC,
-    int? UtilizationPercent)
+    int? UtilizationPercent,
+    double? PowerWatts = null)
 {
     internal static GpuSensorValues Empty => default;
 }
@@ -65,6 +66,15 @@ internal static class GpuSensors
     [DllImport(Nvml)]
     private static extern int nvmlDeviceGetMemoryInfo(IntPtr device, out NvmlMemory memory);
 
+    [DllImport(Nvml)]
+    private static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint milliwatts);
+
+    private static bool _powerUnsupported;
+
+    /// <summary>NVML reports milliwatts; implausible values are rejected as missing.</summary>
+    internal static double? ParsePowerWatts(uint milliwatts)
+        => milliwatts <= 1_000_000 ? Math.Round(milliwatts / 1000.0, 1) : null;
+
     private static bool EnsureReady()
     {
         if (_probed)
@@ -116,6 +126,7 @@ internal static class GpuSensors
                 long? total = null;
                 int? temperature = null;
                 int? utilization = null;
+                double? powerWatts = null;
 
                 if (nvmlDeviceGetMemoryInfo(_device, out var memory) == 0)
                 {
@@ -129,7 +140,20 @@ internal static class GpuSensors
                 if (nvmlDeviceGetUtilizationRates(_device, out var rates) == 0)
                     utilization = (int)Math.Min(rates.Gpu, 100);
 
-                return new GpuSensorValues(used, total, temperature, utilization);
+                if (!_powerUnsupported)
+                {
+                    try
+                    {
+                        if (nvmlDeviceGetPowerUsage(_device, out var milliwatts) == 0)
+                            powerWatts = ParsePowerWatts(milliwatts);
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        _powerUnsupported = true;
+                    }
+                }
+
+                return new GpuSensorValues(used, total, temperature, utilization, powerWatts);
             }
             catch (Exception exception)
             {

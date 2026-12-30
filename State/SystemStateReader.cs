@@ -21,6 +21,7 @@ internal readonly record struct SystemState(
     long? GpuMemoryTotalBytes,
     int? GpuTemperatureC,
     int? GpuUtilizationPercent,
+    double? GpuPowerWatts,
     long? NetworkDownBytesPerSecond,
     long? NetworkUpBytesPerSecond,
     double? BatteryPowerWatts,
@@ -90,6 +91,7 @@ internal sealed class SystemStateReader
             gpu.MemoryTotalBytes,
             gpu.TemperatureC,
             gpu.UtilizationPercent,
+            gpu.PowerWatts,
             down,
             up,
             // Both are cached by their own readers: the strip samples every second, the

@@ -5457,6 +5457,11 @@ internal static class VerifyMain
         AssertEqual(OverviewPage.FormatGpu(null, null, null, null), "—", "GPU cell empty");
         AssertEqual(OverviewPage.FormatGpu(null, null, 49, 11), "— · 49 °C · 11%", "GPU cell partial");
         Assert(OverviewPage.FormatGpu(4_831_838_208, 8_552_001_536, 49, 11).Contains("49 °C · 11%"), "GPU cell keeps temperature and utilization");
+        AssertEqual(OverviewPage.FormatGpu(4_831_838_208, 8_552_001_536, 49, 11, 35.2), "4.5/8 GB · 49 °C · 11% · 35.2 W", "GPU cell appends power draw");
+        AssertEqual(OverviewPage.FormatGpu(null, null, 49, 11, 0), "— · 49 °C · 11% · 0 W", "GPU cell zero power draw");
+        AssertEqual(GpuSensors.ParsePowerWatts(49_400), 49.4, "NVML milliwatts converted to watts");
+        AssertEqual(GpuSensors.ParsePowerWatts(0), 0.0, "NVML zero milliwatts");
+        AssertEqual(GpuSensors.ParsePowerWatts(uint.MaxValue), (double?)null, "Implausible NVML power rejected");
     }
 
     private static void VerifyGamingTuningHelpers()

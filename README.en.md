@@ -43,7 +43,7 @@
 | Eye comfort | Eye comfort with 3 colour temperatures, e-book / comfort display, natural light, hourly schedule; detects HDR & auto colour management; BIOS factory colour profile recovery when missing | Panel, tray |
 | Touch | Press sensitivity, vibration strength, edge swipes for brightness/volume, two-finger panel gesture, corner press to minimise/close windows (closes only the current tab in tabbed browsers such as Edge and Chrome); dedicated touchscreen toggle | Panel, tray, F3 |
 | Audio & privacy keys | Five speaker profiles (Dynamic, Standard or Auto depending on the backend / Movie / Music / Game / Call), three microphone modes (Single / Group / Surroundings), call noise reduction; one-key mic & camera toggles | Panel, tray, F7 / F8 |
-| System status | CPU temp/load/power, fan speed, battery temp & charge/discharge power, memory, GPU VRAM/temperature/utilization, network speed, plus customizable shortcut tiles on the Overview page | Overview page, tray hover |
+| System status | CPU temp/load/power, fan speed, battery temp & charge/discharge power, memory, GPU VRAM/temperature/utilization/power, network speed, plus customizable shortcut tiles on the Overview page | Overview page, tray hover |
 | HONOR services | Stop or restore HONOR PC Manager background services and QiAnXin protection (risky actions ask for confirmation) | Panel, tray |
 | Drivers & BIOS | Look up BIOS and driver updates in HONOR's official catalogue, download with verification; export/import third-party driver backups | Drivers and BIOS window |
 | Utilities & settings | Hardware compatibility self-test, Windows dark/light mode & per-theme wallpaper, 3-language UI, notification cards, always-on-top, Updates & About, Uninstall cleanup | Settings page, tray |

@@ -4629,7 +4629,8 @@ internal sealed class OverviewPage : ControlPanelPage
             system.GpuMemoryUsedBytes,
             system.GpuMemoryTotalBytes,
             system.GpuTemperatureC,
-            system.GpuUtilizationPercent);
+            system.GpuUtilizationPercent,
+            system.GpuPowerWatts);
         _networkValue.Text = FormatNetwork(system.NetworkDownBytesPerSecond, system.NetworkUpBytesPerSecond);
     }
 
@@ -4705,9 +4706,9 @@ internal sealed class OverviewPage : ControlPanelPage
             + (load is { } percent ? $"{percent}%" : "—")
             + (watts is { } power ? " · " + FormatPower(power, withSign: false) : string.Empty);
 
-    internal static string FormatGpu(long? used, long? total, int? temperature, int? utilization)
+    internal static string FormatGpu(long? used, long? total, int? temperature, int? utilization, double? powerWatts = null)
     {
-        if (used is null && total is null && temperature is null && utilization is null)
+        if (used is null && total is null && temperature is null && utilization is null && powerWatts is null)
             return "—";
 
         var memory = used is { } usedBytes && total is { } totalBytes && totalBytes > 0
@@ -4715,7 +4716,8 @@ internal sealed class OverviewPage : ControlPanelPage
             : "—";
         var temp = temperature is { } value ? $"{value} °C" : "—";
         var load = utilization is { } percent ? $"{percent}%" : "—";
-        return $"{memory} · {temp} · {load}";
+        var text = $"{memory} · {temp} · {load}";
+        return powerWatts is { } power ? $"{text} · {FormatPower(power, withSign: false)}" : text;
     }
 
     private static string FormatBattery(int? temperature, double? watts)
