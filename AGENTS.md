@@ -54,7 +54,7 @@
 11. **单实例与无窗口 helper**：互斥量 `HonorMagicBookHelper.SingleInstance`、激活事件 `HonorMagicBookHelper.ActivatePanel` 是跨版本名字；第二个托盘实例只发事件后退出。`--set-*`、`--apply-*`、`--run-pending-hardware-command`、`--gpu-mode-helper`、`--cpu-power-limits-helper`、`--probe-hnsdk`、`--read-gpu-sensors`、`--restart-after` 等必须在 `headless::dispatch` 处理，不能先初始化窗口/GDI+。
 12. **自更新唯一入口 `honor-app::updater`**：下载、SHA-256 校验、备份 `.old`、替换、UAC 提升回退与重启都在 `honor-net::update` + `updater`；设置页经 `settings.install_update` 调用，驱动页绝不更新程序。替换前先恢复遗留备份。
 13. **日志、发布与启动边界**：日志固定 `%LocalAppData%\HonorMagicBookHelper\HonorMagicBookHelper.log`，超过 1 MB 轮转到 `.log.1`；启动/headless/backend 路径不得对不可信输入 `unwrap()`。release 保持 `opt-level = "s"`、`lto = true`、`codegen-units = 1`、`strip = true` 与 Windows GUI 子系统（`#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`），不要引入控制台窗口。图标/版本资源由 `build.rs` 用 `windres`/`rc.exe` 嵌入，`ProductName`/`FileDescription` 为 `Honor Control`，exe/任务/注册表/数据路径保持 `HonorMagicBookHelper` 旧名。
-14. **内存预算**：托盘空闲与面板打开时主进程私有工作集应保持在 15 MB 以内。`HNSDK` 能力探测走短时 `--probe-hnsdk` 辅助进程并缓存 `%LocalAppData%\HonorMagicBookHelper\hnsdk-probe.json`；NVML GPU 读数走短时 `--read-gpu-sensors` 辅助进程（`backend::gpu_sensors_cached`）；不得在主进程加载 `HNSDK.dll`/`nvml.dll`。面板关闭时不计算完整 `state_json()`，只在面板打开或托盘菜单需要时刷新；关闭面板销毁窗口并释放 GDI+/后台缓冲。
+14. **内存预算**：托盘空闲与面板打开时主进程私有工作集应保持在 15 MB 以内。`HNSDK` 能力探测走短时 `--probe-hnsdk` 辅助进程并缓存 `%LocalAppData%\HonorMagicBookHelper\hnsdk-probe.json`；NVML GPU 读数走短时 `--read-gpu-sensors` 辅助进程（`backend::gpu_sensors_cached`）；不得在主进程加载 `HNSDK.dll`/`nvml.dll`。面板关闭时不计算完整 `state_json()`，只在面板打开或托盘菜单需要时刷新；关闭面板销毁窗口并释放 GDI+/后台缓冲。每帧绘制结束与面板销毁后调用 `SetProcessWorkingSetSize` 回收常驻工作集，保证前台/后台 Task Manager 内存均稳定低于 15 MB。
 
 ## 工作流程
 

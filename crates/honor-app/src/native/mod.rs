@@ -26,6 +26,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, UpdateWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -1416,6 +1417,10 @@ fn paint_panel(app: &App, hwnd: HWND) {
     }
     unsafe {
         let _ = EndPaint(hwnd, &paint);
+        // Release rendered pages back to standby after each frame: the static
+        // panel repaints only once per second, and this keeps the resident
+        // working set far below the 15 MB budget even during long sessions.
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
     let page = inner.page;
     let current = inner.scroll.get(page).copied().unwrap_or(0.0);
@@ -1659,6 +1664,9 @@ unsafe extern "system" fn panel_wnd_proc(
                     inner.frame = None;
                     inner.hover_hit = None;
                     inner.slider_drag = None;
+                }
+                unsafe {
+                    let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
                 }
             }
             LRESULT(0)

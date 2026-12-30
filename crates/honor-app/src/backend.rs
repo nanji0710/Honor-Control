@@ -844,7 +844,7 @@ fn gpu_sensors_cached() -> honor_platform::gpu::GpuSensorValues {
     let cache = CACHE.get_or_init(|| Mutex::new(None));
     if let Ok(guard) = cache.lock() {
         if let Some((value, at)) = guard.as_ref() {
-            if at.elapsed() < Duration::from_millis(1800) {
+            if at.elapsed() < Duration::from_millis(5000) {
                 return *value;
             }
         }
