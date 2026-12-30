@@ -8,7 +8,7 @@
 
 [简体中文](README.md) | **English** | [Русский](README.ru.md)
 
-**Honor MagicBook Helper** talks to the laptop's BIOS directly to manage everyday HONOR MagicBook hardware controls (charge limit, keyboard backlight, performance mode, refresh rate, eye comfort and colour modes, touchpad, audio, and driver updates), so **HONOR PC Manager is not needed** (excludes HUNTER-exclusive mode and PC Manager's software-layer scheduling). This project is based on [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper), building on its hardware interface and tray foundation.
+**Honor MagicBook Helper** talks to the laptop's BIOS directly to manage everyday HONOR MagicBook hardware controls (charge limit, keyboard backlight, smart/high/HUNTER performance modes, GPU mode, fan noise mode and fan level, GPU overclock, refresh rate, eye comfort and colour modes, touchpad, audio, and driver updates), so **HONOR PC Manager is not needed** (PC Manager's software-layer scheduling is not included). This project is based on [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper), building on its hardware interface and tray foundation.
 
 - **Portable**: a single `HonorMagicBookHelper.exe` of about 48 MB. No installer, no .NET runtime to install.
 - **Lightweight**: a tray icon and a panel that opens on demand. No background service.
@@ -37,13 +37,13 @@
 
 | Area | What it does | Where |
 | --- | --- | --- |
-| Battery & performance | Four charge limits (Off / Home 40–70% / Office 70–90% / Travel 95–100%), one-time 100% charge, battery condition/cycle count & Windows report export, power on when lid opens; performance mode, Windows power mode with AC/battery auto-switching; low-battery, low-power charger, and port power error alerts | Panel, tray, Fn+P |
+| Battery & performance | Four charge limits (Off / Home 40–70% / Office 70–90% / Travel 95–100%), one-time 100% charge, battery condition/cycle count & Windows report export, power on when lid opens; smart / high / HUNTER performance modes, GPU mode (integrated / hybrid / discrete MUX, takes effect after a restart), fan noise mode, fan level (HNSDK), GPU overclock (uses the installed HONOR HNSDK), power limits (on models with custom mode), Windows power mode with AC/battery auto-switching; low-battery, low-power charger, and port power error alerts | Panel, tray, Fn+P |
 | Keyboard | Three backlight levels, auto-off timeout & schedule; F1–F12 hotkey mode; Windows key lock (Enabled / Keep combos / Block all); remap F7 / F8 / F10 / F12 / Fn+R / YOYO (HONOR's assistant key) to any of 23 actions | Panel, tray, Fn+Space, Ctrl+Win |
 | Display & colour | Discovers all supported refresh rates (AC/battery auto-switch, skip fullscreen, or manual); Keep awake (prevent sleep with timer); DDC/CI brightness sliders & sync for external monitors; 13 calibrated colour modes synced with Windows colour profiles | Panel, tray, Fn+R |
 | Eye comfort | Eye comfort with 3 colour temperatures, e-book / comfort display, natural light, hourly schedule; detects HDR & auto colour management; BIOS factory colour profile recovery when missing | Panel, tray |
 | Touch | Press sensitivity, vibration strength, edge swipes for brightness/volume, two-finger panel gesture, corner press to minimise/close windows (closes only the current tab in tabbed browsers such as Edge and Chrome); dedicated touchscreen toggle | Panel, tray, F3 |
 | Audio & privacy keys | Five speaker profiles (Dynamic, Standard or Auto depending on the backend / Movie / Music / Game / Call), three microphone modes (Single / Group / Surroundings), call noise reduction; one-key mic & camera toggles | Panel, tray, F7 / F8 |
-| System status | CPU temp/load/power, fan speed, battery temp & charge/discharge power, memory, drive C free space, network speed, plus customizable shortcut tiles on the Overview page | Overview page, tray hover |
+| System status | CPU temp/load/power, fan speed, battery temp & charge/discharge power, memory, GPU VRAM/temperature/utilization, network speed, plus customizable shortcut tiles on the Overview page | Overview page, tray hover |
 | HONOR services | Stop or restore HONOR PC Manager background services and QiAnXin protection (risky actions ask for confirmation) | Panel, tray |
 | Drivers & BIOS | Look up BIOS and driver updates in HONOR's official catalogue, download with verification; export/import third-party driver backups | Drivers and BIOS window |
 | Utilities & settings | Hardware compatibility self-test, Windows dark/light mode & per-theme wallpaper, 3-language UI, notification cards, always-on-top, Updates & About, Uninstall cleanup | Settings page, tray |
@@ -133,7 +133,7 @@ The app has no telemetry and never sends serial numbers or unique device IDs. Ev
 <summary><b>Do I need to keep HONOR PC Manager?</b></summary>
 <br>
 
-No. Uninstalling its main program and background services is recommended (keep only the HONOR drivers). Running both causes conflicts over the same hardware controls, which can break function keys or LED states. After uninstalling, only **HUNTER mode** (the gaming performance mode on MagicBook Pro 16 HUNTER) still requires PC Manager.
+No. Uninstalling its main program and background services is recommended (keep only the HONOR drivers). Running both causes conflicts over the same hardware controls, which can break function keys or LED states. After uninstalling, HUNTER mode, GPU mode and fan noise mode can be switched in this app's Battery & performance page when the model supports them; if the firmware rejects the write, use PC Manager instead.
 
 If you do not want to uninstall it yet, try **HONOR services → Disable HONOR services** in the tray menu first. Switch PC Manager back to normal mode beforehand—see the next question.
 </details>
@@ -211,12 +211,18 @@ For **administrative cleanup** alone, run `HonorMagicBookHelper.exe --uninstall-
 ## Known limitations
 
 - **Limited tested models**: Tested in full only on HONOR MagicBook Pro 14 2026 (`ZQC-P`, BIOS 1.12); feature support on other models depends on BIOS.
-- **HUNTER mode**: On MagicBook Pro 16 HUNTER, HUNTER mode can only be switched in HONOR PC Manager; while HUNTER is active, this app's performance mode switch is unavailable.
+- **HUNTER mode**: on supported models (for example the WIN H7 / NWB2-G) smart / high / HUNTER can be switched from the Battery & performance page, the overview tile or the tray menu; if the firmware rejects the write the status line reports the failure and it is logged. Fn+P still toggles only between smart and high.
 - **TurboX software layer**: Disabling PC Manager keeps BIOS/EC and Intel IPF/DTT active, but stops PC Manager's software-layer power policies—see [FAQ](#faq).
 - **Eye comfort with HDR**: Eye comfort has no effect while HDR or Windows automatic colour management is on; the page shows the active state. On AMD GPUs, eye comfort tries driver white-point adjustment first (pending live verification on AMD Ryzen hardware) and falls back to the standard gamma curve if unsupported.
 - **E-book, comfort display & colour modes**: Require Intel graphics; e-book mode and comfort display are mutually exclusive. Colour modes use HONOR factory calibration files when present, falling back to approximate calculation from the screen's ICC profile, and are hidden if neither exists (you can try restoring the factory profile from BIOS on the Eye comfort page). Switching colour profiles in Windows Settings does not change the picture—use the Display & colour page.
 - **Screen care & AI defocus eye protection not included**: The first is not shown by PC Manager on the tested model; the second requires a permanent full-screen background process, which goes against this app's no-background-service design.
 - **Audio limits**: Speaker profiles support Nahimic, HONOR Histen (paired with Awinic), standalone Awinic, and DTS:X Ultra (`DtsApo4Service` local RPC, pending live verification; Dynamic is shown as Standard on Histen / Awinic and Auto on DTS), and may require restarting playback in some players to take effect; microphone modes support Realtek, Senary (Elevoc local RPC / native `IPropertyStore`), and ForteMedia (`FMAPOService` local RPC); call noise reduction (downlink playback) supports Realtek COM and Senary Elevoc local RPC (pending live verification on Senary), and unsupported models hide these controls automatically.
+- **GPU mode**: shown only on HONOR dual-graphics models that expose `\\.\MNDevice`; the write stores the target for the next boot (the current boot mode stays unchanged until a restart). The interface is called through a helper staged under a `HnPerfPowerNexus.exe` path (a link/copy of this executable in the local data directory). Some display and eye-care features may be unavailable in integrated/hybrid mode.
+- **Fan noise mode**: the firmware command has no verified read counterpart, so the choice is kept locally; some models may reject the command.
+- **Fan level**: uses HONOR HNSDK smart fan levels (`HNSDK_AdjustSmartFan`); the level count and default come from the installed SDK and HunterCamp configuration. Shown only when the SDK reports fan-level support, and the choice is saved in the app settings.
+- **GPU overclock**: shown only when HONOR HunterCamp's `HNSDK.dll` is installed; core 0–200 MHz and memory 0–400 MHz are adjustable, defaults are read from the installed `HunterCampCustomMode.xml` (usually +150 / +300 MHz), and writes go through the privileged task; offsets reset on reboot or driver reset and are re-applied at startup.
+- **Power limits**: sets CPU/GPU power and temperature limits through `HNSDK_SetBasicOptimizeItems`, with ranges and defaults read from the installed `HunterCampCustomMode.xml`. Shown only on models whose SDK exposes custom mode (the support mask has the NVWA and custom bits); for example the WIN H7 / NWB2-G SDK does not expose custom mode, so the card is hidden.
+- **Touchpad**: the 2026 generation (`VID_347D`, e.g. `BLTP785` on the WIN H7) is detected and exposes the edge gesture settings; press sensitivity and vibration are not available for it yet. Older Goodix force pads keep all options.
 - **Windows key lock scope**: The low-level keyboard hook runs in the unprivileged tray process (no kernel driver or resident elevated service), so Windows bypasses it while Task Manager or an elevated window has focus. `Fn + Win` emits no separate firmware event, so the built-in shortcut uses `Ctrl + Win`.
 
 ## Advanced
@@ -259,7 +265,11 @@ For scripted use, run the following commands from an elevated terminal. The `--s
 | `--set-keyboard-backlight <Off\|Low\|High>` | Sets the backlight level |
 | `--set-keyboard-backlight-timeout <seconds>` | Accepts whole seconds from 0 to 65535. `0` keeps the backlight on. Values above 300 are capped at 300 seconds |
 | `--set-fn-lock <Multimedia\|FunctionKeys>` | Switches F1–F12 hotkey mode |
-| `--set-power-unlock <true\|false>` | Turns performance mode on or off and saves the manual preference |
+| `--set-power-unlock <true\|false\|Smart\|Performance\|Hunter>` | Sets the performance mode and saves the manual preference (legacy `true` / `false` map to high / smart) |
+| `--set-noise-mode <Quiet\|Standard\|Noisy>` | Sets the fan noise mode |
+| `--set-fan-level <level>` | Sets the HNSDK smart fan level (range from the installed SDK, usually 0–4) |
+| `--set-gpu-overclock <core,memory>` | Sets the GPU overclock offsets in MHz (core 0–200, memory 0–400; `0,0` restores stock) |
+| `--set-performance-tuning <10 values>` | Custom-mode models only: comma-separated power/temperature limits in HNSDK order |
 | `--set-lid-open-power-on <true\|false>` | Turns power on when lid opens on or off |
 | `--set-camera-off <true\|false>` | `true` turns the camera off, `false` turns it on |
 | `--set-touchscreen-off <true\|false>` | `true` disables the touchscreen, `false` enables it |

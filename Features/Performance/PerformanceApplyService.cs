@@ -17,8 +17,19 @@ internal static class PerformanceApplyService
 {
     private static readonly SemaphoreSlim _performanceGate = new(1, 1);
 
-    public static async Task<PerformanceApplyResult> ApplyPerformanceAsync(
+    public static Task<PerformanceApplyResult> ApplyPerformanceAsync(
         bool enablePerformance,
+        WindowsPowerMode? targetWindowsMode,
+        string trigger,
+        bool manual,
+        Action notifyPerformanceModeChanged,
+        Action requestReadback)
+        => ApplyPerformanceModeAsync(
+            enablePerformance ? PerformanceMode.Performance : PerformanceMode.Smart,
+            targetWindowsMode, trigger, manual, notifyPerformanceModeChanged, requestReadback);
+
+    public static async Task<PerformanceApplyResult> ApplyPerformanceModeAsync(
+        PerformanceMode mode,
         WindowsPowerMode? targetWindowsMode,
         string trigger,
         bool manual,
@@ -28,17 +39,19 @@ internal static class PerformanceApplyService
         if (!await _performanceGate.WaitAsync(0))
             return new PerformanceApplyResult(PerformanceApplyKind.Rejected, HardwareApplyOutcome.Busy, null);
 
+        var enable = mode != PerformanceMode.Smart;
         try
         {
             var startPerformanceGen = HardwareSettings.PerformancePreferenceGeneration;
             var startAutoGen = HardwareSettings.AutoPowerModeGeneration;
-            if (enablePerformance)
+            var startMode = HardwareSettings.PerformanceMode;
+            if (enable)
                 WindowsPowerModeService.RememberCurrentBeforePerformance();
 
             var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
-                () => PrivilegedHardware.TryRunPowerUnlockTaskAsync(enablePerformance),
+                () => PrivilegedHardware.TryRunPowerUnlockTaskAsync(mode),
                 PrivilegedHardware.PowerUnlockElevationArgument,
-                enablePerformance.ToString());
+                mode.ToString());
 
             if (outcome == HardwareApplyOutcome.Applied)
             {
@@ -59,21 +72,31 @@ internal static class PerformanceApplyService
                     currentTarget);
                 var manualStillValid = !manual
                     || HardwareSettings.PerformancePreferenceGeneration == startPerformanceGen;
-                var powerStillValid = !enablePerformance
+                // Another writer (PC Manager, a firmware key, a sensor read) could have put the
+                // hardware into the *other* mode while the elevated command was in flight. The
+                // mode we came from is not a conflict: it is the value the EC may still report
+                // until the post-write readback arrives.
+                var conflictingMode = (mode == PerformanceMode.Performance
+                        && startMode != PerformanceMode.Hunter
+                        && HardwareSettings.PerformanceMode == PerformanceMode.Hunter)
+                    || (mode == PerformanceMode.Hunter
+                        && startMode != PerformanceMode.Performance
+                        && HardwareSettings.PerformanceMode == PerformanceMode.Performance);
+                var powerStillValid = !enable
                     || (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online
                         && PerformanceModePolicy.CanEnable(out _)
-                        && !HardwareSettings.HunterModeActive);
+                        && !conflictingMode);
 
-                if (enablePerformance && (!powerStillValid || !autoStillValid || !manualStillValid))
+                if (enable && (!powerStillValid || !autoStillValid || !manualStillValid))
                 {
-                    var rollback = await RollbackInvalidEnableAsync(trigger, requestReadback);
+                    var rollback = await RollbackInvalidEnableAsync(trigger, requestReadback, mode);
                     HardwareCommand.RunAppliedCallbackSafely(notifyPerformanceModeChanged);
                     return rollback;
                 }
 
-                HardwareSettings.PerformanceModeActive = enablePerformance;
+                HardwareSettings.PerformanceMode = mode;
                 if (manual)
-                    HardwareSettings.PreferredPerformanceMode = enablePerformance;
+                    HardwareSettings.PreferredPerformanceMode = mode == PerformanceMode.Performance;
 
                 var winApplied = true;
                 if (targetWindowsMode is { } explicitMode)
@@ -88,13 +111,13 @@ internal static class PerformanceApplyService
                         // failed write leaves recovery metadata intact.
                         winApplied = !WindowsPowerModeController.IsBalancedSchemeActive()
                             || WindowsPowerModeService.TrySetOverlayIfBalanced(explicitMode, trigger);
-                        if (!enablePerformance && winApplied)
+                        if (!enable && winApplied)
                             HardwareSettings.WindowsPowerModeBeforePerformance = null;
                     }
                 }
                 else
                 {
-                    winApplied = WindowsPowerModeService.SyncForPerformanceMode(enablePerformance, trigger);
+                    winApplied = WindowsPowerModeService.SyncForPerformanceMode(enable, trigger);
                 }
 
                 notifyPerformanceModeChanged();
@@ -107,7 +130,7 @@ internal static class PerformanceApplyService
                         PowerModeSyncError());
             }
 
-            if (enablePerformance && outcome != HardwareApplyOutcome.Busy && !HardwareSettings.PerformanceModeActive)
+            if (enable && outcome != HardwareApplyOutcome.Busy && HardwareSettings.PerformanceMode == startMode)
                 HardwareSettings.WindowsPowerModeBeforePerformance = null;
 
             return new PerformanceApplyResult(PerformanceApplyKind.Rejected, outcome, error);
@@ -119,9 +142,13 @@ internal static class PerformanceApplyService
     }
 
     internal static Task<PerformanceApplyResult> RollbackInvalidEnableAsync(string trigger, Action requestReadback)
+        => RollbackInvalidEnableAsync(trigger, requestReadback, PerformanceMode.Performance);
+
+    internal static Task<PerformanceApplyResult> RollbackInvalidEnableAsync(
+        string trigger, Action requestReadback, PerformanceMode attemptedMode)
         => RollbackInvalidEnableAsync(
-            () => PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, Elevation.Never),
-            active => HardwareSettings.PerformanceModeActive = active,
+            () => PrivilegedHardware.TryRunPowerUnlockTaskAsync(PerformanceMode.Smart, Elevation.Never),
+            active => HardwareSettings.PerformanceMode = active ? attemptedMode : PerformanceMode.Smart,
             () => WindowsPowerModeService.SyncForPerformanceMode(false, trigger),
             requestReadback);
 

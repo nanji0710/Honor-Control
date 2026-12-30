@@ -98,6 +98,8 @@ internal static class VerifyMain
         Run("ReviewFixes", VerifyReviewFixes);
         Run("OverviewReadAndScheduleRecovery", VerifyOverviewReadAndScheduleRecovery);
         Run("ReleaseReviewFixes", VerifyReleaseReviewFixes);
+        Run("GamingFeatureHelpers", VerifyGamingFeatureHelpers);
+        Run("GamingTuningHelpers", VerifyGamingTuningHelpers);
 
         Console.WriteLine($"ALL {_passed} VERIFICATION SUITES PASSED.");
         return 0;
@@ -5402,6 +5404,132 @@ internal static class VerifyMain
             OverviewPage.ComputeTileAnimDelayMilliseconds(false, false, 1000, new long[] { 900, 1000, long.MaxValue }, 1000),
             0,
             "past and sentinel expiries do not keep the timer alive");
+    }
+
+    private static void VerifyGamingFeatureHelpers()
+    {
+        // Three-state performance mode parsing, cycling and the raw WMI payload.
+        Assert(PerformanceModes.TryParse("Smart", out var smart) && smart == PerformanceMode.Smart, "Smart parsed");
+        Assert(PerformanceModes.TryParse("performance", out var perf) && perf == PerformanceMode.Performance, "Performance parsed case-insensitively");
+        Assert(PerformanceModes.TryParse("HUNTER", out var hunter) && hunter == PerformanceMode.Hunter, "Hunter parsed");
+        Assert(PerformanceModes.TryParse("true", out var legacyTrue) && legacyTrue == PerformanceMode.Performance, "Legacy bool true maps to high performance");
+        Assert(PerformanceModes.TryParse("false", out var legacyFalse) && legacyFalse == PerformanceMode.Smart, "Legacy bool false maps to smart");
+        Assert(PerformanceModes.TryParse("1", out var raw1) && raw1 == PerformanceMode.Performance, "Raw value 1 accepted");
+        Assert(PerformanceModes.TryParse("3", out var raw3) && raw3 == PerformanceMode.Hunter, "Raw value 3 accepted");
+        Assert(PerformanceModes.TryParse("狂战", out var zhHunter) && zhHunter == PerformanceMode.Hunter, "Chinese HUNTER name accepted");
+        Assert(!PerformanceModes.TryParse("2", out _), "Retired raw value 2 rejected");
+        Assert(!PerformanceModes.TryParse("", out _), "Empty performance mode rejected");
+        Assert(!PerformanceModes.TryParse("turbo", out _), "Unknown performance mode rejected");
+        AssertEqual(PerformanceModes.Next(PerformanceMode.Smart), PerformanceMode.Performance, "Smart cycles to high");
+        AssertEqual(PerformanceModes.Next(PerformanceMode.Performance), PerformanceMode.Hunter, "High cycles to HUNTER");
+        AssertEqual(PerformanceModes.Next(PerformanceMode.Hunter), PerformanceMode.Smart, "HUNTER cycles to smart");
+        AssertEqual(PowerUnlockController.CommandFor(PerformanceMode.Smart), 0x00000F04UL, "Smart WMI payload");
+        AssertEqual(PowerUnlockController.CommandFor(PerformanceMode.Performance), 0x00010F04UL, "High WMI payload");
+        AssertEqual(PowerUnlockController.CommandFor(PerformanceMode.Hunter), 0x00030F04UL, "HUNTER WMI payload");
+
+        // Fan noise mode parsing and 0x0C07 zero-based payload.
+        Assert(FanNoiseController.TryParse("Quiet", out var quiet) && quiet == FanNoiseMode.Quiet, "Quiet parsed");
+        Assert(FanNoiseController.TryParse("2", out var standard) && standard == FanNoiseMode.Standard, "Standard raw parsed");
+        Assert(FanNoiseController.TryParse("noisy", out var noisy) && noisy == FanNoiseMode.Noisy, "Noisy parsed");
+        Assert(!FanNoiseController.TryParse("0", out _), "Zero noise mode rejected");
+        Assert(!FanNoiseController.TryParse("4", out _), "Noise mode 4 rejected");
+        AssertEqual(FanNoiseController.CommandFor(FanNoiseMode.Quiet), 0x00000C07UL, "Quiet WMI payload");
+        AssertEqual(FanNoiseController.CommandFor(FanNoiseMode.Standard), 0x00010C07UL, "Standard WMI payload");
+        AssertEqual(FanNoiseController.CommandFor(FanNoiseMode.Noisy), 0x00020C07UL, "Noisy WMI payload");
+
+        // Graphics mode MNDevice protocol helpers and decoding.
+        AssertEqual(GpuModeController.BuildQueryInput(), 0x00002B06u, "GPU query command");
+        AssertEqual(GpuModeController.BuildSetPacked(GpuMode.Integrated), 0x00003A06u, "GPU integrated set payload");
+        AssertEqual(GpuModeController.BuildSetPacked(GpuMode.Discrete), 0x00013A06u, "GPU discrete set payload");
+        AssertEqual(GpuModeController.BuildSetPacked(GpuMode.Hybrid), 0x00023A06u, "GPU hybrid set payload");
+        var queryOk = GpuModeController.DecodeQuery(0x00000100u);
+        Assert(queryOk.Ok && queryOk.Mode == GpuMode.Discrete, "GPU query result decoded");
+        Assert(!GpuModeController.DecodeQuery(0x00000105u).Ok, "GPU query function error rejected");
+        Assert(!GpuModeController.DecodeQuery(0x00000300u).Ok, "GPU query unknown mode rejected");
+        var setOk = GpuModeController.DecodeSet(GpuMode.Hybrid, 0x00000200u);
+        Assert(setOk.Ok && setOk.NextMode == GpuMode.Hybrid, "GPU set result decoded");
+        Assert(!GpuModeController.DecodeSet(GpuMode.Hybrid, 0x00000100u).Ok, "GPU set mismatch rejected");
+
+        // New 2026 touchpad generation is in the fallback whitelist.
+        Assert(TouchpadVendorLink.SupportedDevices.Contains(((ushort)0x347D, (ushort)0x7853)), "347D:7853 touchpad candidate present");
+
+        // Overview GPU cell formatting.
+        AssertEqual(OverviewPage.FormatGpu(null, null, null, null), "—", "GPU cell empty");
+        AssertEqual(OverviewPage.FormatGpu(null, null, 49, 11), "— · 49 °C · 11%", "GPU cell partial");
+        Assert(OverviewPage.FormatGpu(4_831_838_208, 8_552_001_536, 49, 11).Contains("49 °C · 11%"), "GPU cell keeps temperature and utilization");
+    }
+
+    private static void VerifyGamingTuningHelpers()
+    {
+        // Vendor range parsing: plain range and stepped range.
+        Assert(TuningRange.TryParse("50-160", out var plain) && plain.Min == 50 && plain.Max == 160 && plain.Step == 1, "Plain range parsed");
+        Assert(TuningRange.TryParse(" 0-15/5 ", out var stepped) && stepped.Min == 0 && stepped.Max == 15 && stepped.Step == 5, "Stepped range parsed");
+        Assert(stepped.Normalize(-5) == 0 && stepped.Normalize(12) == 10 && stepped.Normalize(15) == 15, "Stepped range clamps and snaps");
+        Assert(plain.Normalize(170) == 160 && plain.Normalize(72) == 72, "Plain range clamps");
+        Assert(!TuningRange.TryParse("15-0", out _), "Inverted range rejected");
+        Assert(!TuningRange.TryParse("", out _), "Empty range rejected");
+        Assert(!TuningRange.TryParse("60-", out _), "Malformed range rejected");
+
+        // GPU overclock offsets and defaults helpers.
+        AssertEqual(GpuOverclockController.NormalizeCore(999), GpuOverclockController.MaxCoreOffsetMhz, "Core offset clamped");
+        AssertEqual(GpuOverclockController.NormalizeMemory(-4), 0, "Memory offset clamped to zero");
+        Assert(GpuOverclockController.TryParseOffsets("150,300", out var core, out var memory) && core == 150 && memory == 300, "Offsets parsed");
+        Assert(GpuOverclockController.TryParseOffsets("0,0", out _, out _), "Stock offsets parsed");
+        Assert(!GpuOverclockController.TryParseOffsets("201,300", out _, out _), "Out-of-range core rejected");
+        Assert(!GpuOverclockController.TryParseOffsets("150", out _, out _), "Missing memory offset rejected");
+
+        // Fan level XML default and clamping.
+        Assert(FanLevelController.TryReadFanLevel("<HunterCamp><SmartFan FanLevelLast=\"4\" /></HunterCamp>", out var defaultLevel) && defaultLevel == 4, "Fan level XML read");
+        Assert(!FanLevelController.TryReadFanLevel("<HunterCamp><SmartFan /></HunterCamp>", out _), "Missing fan level rejected");
+        AssertEqual(FanLevelController.Normalize(9, 4), 4, "Fan level clamped to max");
+        AssertEqual(FanLevelController.Normalize(-1, 4), 0, "Fan level clamped to zero");
+        Assert(!HonorHnsdk.SupportsBasicTuning(0), "Zero support mask hides custom power tuning");
+        Assert(!HonorHnsdk.SupportsBasicTuning(0x800), "NVWA mask without custom bit hides tuning");
+        Assert(!HonorHnsdk.SupportsBasicTuning(0x10), "Custom bit without NVWA mask hides tuning");
+        Assert(HonorHnsdk.SupportsBasicTuning(0x810), "NVWA plus custom bits enable tuning");
+
+        // Power tuning profile from XML: block selection, ranges, initial CustomState values.
+        const string xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <HunterCamp AppVersion="33">
+              <CustomDefault Name="自定义">
+                <CPUBase Name="5070Ti" IsEnable="true" SinglePL1="160" SinglePL1Range="50-170" DoublePL1="125" DoublePL1Range="40-135" Tau="56" TauRange="20-160" SinglePL2="210" SinglePL2Range="60-210" TCC="104" TCCRange="85-105" />
+                <CPUBase Name="5060/5070" IsEnable="true" SinglePL1="155" SinglePL1Range="50-160" DoublePL1="125" DoublePL1Range="40-135" Tau="56" TauRange="20-160" SinglePL2="210" SinglePL2Range="60-210" TCC="104" TCCRange="85-105" />
+                <GPUBase Name="5070Ti" IsEnable="true" NvidiaDB="25" NvidiaDBRange="0-25/5" CPUMaxPower="0" CPUMaxPowerRange="0-25/5" MaxTGP="115" MaxTGPRange="60-115" MaxTemperature="87" MaxTemperatureRange="75-87" CPUWattage="150" CPUWattageRange="30-160" />
+                <GPUBase Name="5060/5070" IsEnable="true" NvidiaDB="15" NvidiaDBRange="0-15/5" CPUMaxPower="0" CPUMaxPowerRange="0-15/5" MaxTGP="100" MaxTGPRange="60-100" MaxTemperature="87" MaxTemperatureRange="75-87" CPUWattage="140" CPUWattageRange="30-140" />
+                <GPUAdvanced IsEnable="true" Overclocking="true" EVGAPrecision="150" VideoMemoryOverclocking="300" VFP="false" />
+              </CustomDefault>
+              <CustomState Name="自定义">
+                <CPUBase Name="5070Ti" SinglePL1="150" />
+                <CPUBase Name="5060/5070" SinglePL1="140" DoublePL1="120" Tau="55" SinglePL2="190" TCC="100" />
+                <GPUBase Name="5070Ti" NvidiaDB="20" />
+                <GPUBase Name="5060/5070" NvidiaDB="10" CPUMaxPower="5" MaxTGP="90" MaxTemperature="80" CPUWattage="120" />
+              </CustomState>
+            </HunterCamp>
+            """;
+        Assert(PerformanceTuningProfile.TryParse(xml, is5070Ti: false, out var profile) && profile is not null, "Profile parsed across both CPU/GPU bases");
+        AssertEqual(profile!.Range(TuningParameter.CpuSinglePl1).Max, 160, "Non-5070Ti CPU range chosen");
+        AssertEqual(profile.Range(TuningParameter.GpuNvidiaDb).Step, 5, "GPU Dynamic Boost step chosen");
+        AssertEqual(profile.DefaultValues[(int)TuningParameter.CpuSinglePl1], 155, "CPU default from XML");
+        AssertEqual(profile.InitialValues[(int)TuningParameter.CpuSinglePl1], 140, "Initial CPU value from CustomState");
+        AssertEqual(profile.InitialValues[(int)TuningParameter.GpuNvidiaDb], 10, "Initial GPU value from CustomState");
+        AssertEqual(profile.InitialValues[(int)TuningParameter.GpuMaxTgp], 90, "Initial GPU TGP from CustomState");
+
+        Assert(PerformanceTuningProfile.TryParse(xml, is5070Ti: true, out var profileTi) && profileTi is not null, "5070Ti profile parsed");
+        AssertEqual(profileTi!.DefaultValues[(int)TuningParameter.CpuSinglePl1], 160, "5070Ti CPU default chosen");
+        AssertEqual(profileTi.InitialValues[(int)TuningParameter.CpuSinglePl1], 150, "5070Ti initial CPU value chosen");
+        AssertEqual(profileTi.DefaultValues[(int)TuningParameter.GpuCpuWattage], 150, "5070Ti CPU wattage default chosen");
+
+        var serialized = PerformanceTuningProfile.Serialize(profileTi.DefaultValues);
+        Assert(profileTi.TryParseValues(serialized, out var parsedValues) && parsedValues.SequenceEqual(profileTi.DefaultValues), "Serialized profile round-trips");
+        Assert(!profileTi.TryParseValues("150,125,210,56,104,30,0,100,87,140", out _), "Out-of-range values for 5070Ti rejected");
+        Assert(profile.TryParseValues("155,125,210,56,104,15,0,100,87,140", out var validValues) && validValues.Length == 10, "Valid values accepted");
+        Assert(!profile.TryParseValues("155,125,210,56,104,12,0,100,87,140", out _), "Off-step GPU value rejected");
+        Assert(!profile.TryParseValues("155,125", out _), "Short value list rejected");
+
+        Assert(PerformanceTuningProfile.TryReadGpuOverclockDefaults(xml, out var ocCore, out var ocMemory) && ocCore == 150 && ocMemory == 300, "GPU OC defaults read from XML");
+        AssertEqual(profile.NormalizeAll([155, 125, 210, 56, 104, 12, 99, 100, 87, 140])[(int)TuningParameter.GpuNvidiaDb], 10, "NormalizeAll snaps step");
+        AssertEqual(profile.NormalizeAll([155, 125, 210, 56, 104, 12, 99, 100, 87, 140])[(int)TuningParameter.GpuCpuMaxPower], 15, "NormalizeAll snaps after clamping");
     }
 }
 '@

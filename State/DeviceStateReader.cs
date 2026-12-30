@@ -89,6 +89,11 @@ internal readonly record struct DeviceState(
             backlightTimeout);
     }
 
+    /// <summary>The three-state performance mode projected from the two stored flags.</summary>
+    internal PerformanceMode PerformanceMode => HunterModeActive
+        ? PerformanceMode.Hunter
+        : PerformanceModeActive ? PerformanceMode.Performance : PerformanceMode.Smart;
+
     /// <summary>
     /// Resolves the reported battery mode from fresh thresholds when available, keeping
     /// the transient <c>(0,0)</c> pair unknown instead of falling back to the stored mode.

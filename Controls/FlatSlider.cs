@@ -13,6 +13,7 @@ internal sealed class FlatSlider : Control
     private int _minimum;
     private int _maximum = 100;
     private int _value;
+    private string _valueUnit = "%";
     private bool _hovered;
     private bool _dragging;
 
@@ -62,6 +63,14 @@ internal sealed class FlatSlider : Control
     {
         get => _value;
         set => SetValue(value, raiseEvent: false);
+    }
+
+    /// <summary>Unit shown to screen readers after the numeric value (default percent).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal string ValueUnit
+    {
+        get => _valueUnit;
+        set => _valueUnit = string.IsNullOrEmpty(value) ? "%" : value;
     }
 
     protected override void OnEnabledChanged(EventArgs eventArgs)
@@ -281,6 +290,6 @@ internal sealed class FlatSlider : Control
     private sealed class FlatSliderAccessibleObject(FlatSlider owner) : ControlAccessibleObject(owner)
     {
         public override AccessibleRole Role => AccessibleRole.Slider;
-        public override string Value => FormattableString.Invariant($"{owner.Value}%");
+        public override string Value => FormattableString.Invariant($"{owner.Value}{owner.ValueUnit}");
     }
 }

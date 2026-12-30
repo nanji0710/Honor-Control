@@ -117,7 +117,19 @@ internal static class WindowsPowerModeService
     internal static bool SyncForPerformanceMode(bool performanceActive, string trigger)
     {
         if (performanceActive)
+        {
+            // The overlay slider only applies while Windows is on the Balanced plan. Vendor
+            // plans such as HONOR PC Manager's "Honor Performance" keep the overlay out of
+            // the picture; the firmware mode itself was applied, so there is nothing to
+            // write and the result must not be reported as "could not apply the power mode".
+            if (!WindowsPowerModeController.IsOverlaySupported || !WindowsPowerModeController.IsBalancedSchemeActive())
+            {
+                AppLog.Info("Windows power mode overlay skipped: the active power plan is not Balanced");
+                return true;
+            }
+
             return TrySetOverlayIfBalanced(WindowsPowerMode.BestPerformance, trigger);
+        }
 
         var overlayActive = WindowsPowerModeController.IsOverlaySupported
             && WindowsPowerModeController.IsBalancedSchemeActive();

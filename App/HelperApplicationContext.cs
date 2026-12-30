@@ -263,7 +263,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         _callNoiseSync.Start();
         // The tray menu asks whether a touchpad is present every time it opens - let
         // the answer already be in the cache by the moment the user clicks the icon.
-        TouchpadHapticsController.IsSupported();
+        TouchpadVendorLink.IsSupported();
         // The pressure level, vibration level and gestures live in the touchpad firmware
         // and are reset on reboot.
         TouchpadPressureController.Reapply();
@@ -338,6 +338,10 @@ internal sealed class HelperApplicationContext : ApplicationContext
         // the rest of the startup: otherwise the second spent on the privileged task
         // went to the first F8 press.
         _ = Task.Run(_cameraMute.Prepare);
+
+        // The firmware/nvidia driver drops overclock offsets on reboot; re-apply the saved
+        // choice once the hardware services are up (no UI, failure is only logged).
+        _ = Task.Run(GpuOverclockController.ReapplyOnStartupAsync);
 
         // On boot the system sets the rate from the firmware - on battery that is
         // 120 Hz even if the person chose 60. The check is delayed: right after
@@ -712,7 +716,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         KeyboardBacklightMenu.Build(backlightSub, _backlightSchedule, _winKeyLock,
             (title, icon) => ShowNotification(title, icon));
 
-        if (TouchpadHapticsController.IsSupported())
+        if (TouchpadVendorLink.IsSupported())
         {
             var touchpadSub = menu.AddSubMenu(
                 L.T("Тачпад", "Touchpad", "触控板"));

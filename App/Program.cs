@@ -52,6 +52,10 @@ internal static class Program
             "--set-battery-mode" => Interactive(AlsoRegister(SetBatteryMode), value),
             "--set-battery-thresholds" => Interactive(AlsoRegister(SetBatteryThresholds), value),
             "--set-power-unlock" => Interactive(AlsoRegister(SetPowerUnlock), value),
+            "--set-noise-mode" => Interactive(AlsoRegister(SetFanNoiseMode), value),
+            "--set-fan-level" => Interactive(AlsoRegister(SetFanLevel), value),
+            "--set-performance-tuning" => Interactive(AlsoRegister(SetPerformanceTuning), value),
+            "--set-gpu-overclock" => Interactive(AlsoRegister(SetGpuOverclock), value),
             // Automatic switches and validated UI applies persist preferences in the caller.
             PrivilegedHardware.PowerUnlockElevationArgument => Interactive(AlsoRegister(ApplyPowerUnlock), value),
             "--set-keyboard-backlight" => Interactive(AlsoRegister(SetKeyboardBacklight), value),
@@ -91,6 +95,10 @@ internal static class Program
             // one needs administrator rights, so the speaker presets go through the task.
             "--apply-audio-profile" => Silent(SetAudioProfile, value),
             "--apply-microphone-scene" => Silent(SetMicrophoneScene, value),
+            "--apply-noise-mode" => Silent(ApplyFanNoiseMode, value),
+            "--apply-fan-level" => Silent(ApplyFanLevel, value),
+            "--apply-performance-tuning" => Silent(ApplyPerformanceTuning, value),
+            "--apply-gpu-overclock" => Silent(ApplyGpuOverclock, value),
             BiosColorCalibration.RestoreArgument => Silent(RestoreBiosColorProfile, value),
 
             // It arrives both with a value (through the background task) and without one,
@@ -115,6 +123,11 @@ internal static class Program
             // error window here would be a second place saying the same thing.
             "--remove-privileged-task" => RemovePrivilegedTaskExitCode(),
             "--run-pending-hardware-command" => PrivilegedHardware.RunPendingCommand(),
+            // Child process of the graphics mode switch. MNDevice.sys only accepts this image
+            // path, so the tray stages a link/copy of this executable as HnPerfPowerNexus.exe
+            // and launches it with this argument; the helper performs the IOCTL and writes
+            // its result to the file named by the last argument.
+            "--gpu-mode-helper" => GpuModeController.RunHelperFromArguments(args),
             "--restart-after" => RunTrayAfter(value),
 
             // An unknown switch used to raise a full-fledged tray instance, and with
@@ -472,22 +485,133 @@ internal static class Program
 
     private static bool SetPowerUnlock(string? value)
     {
-        if (!bool.TryParse(value, out var enabled))
+        if (!PerformanceModes.TryParse(value, out var mode))
             return false;
 
-        new PowerUnlockController().SetEnabled(enabled);
+        new PowerUnlockController().SetMode(mode);
         // RS-F2: direct CLI invocations persist user preference; --apply-* stays hardware-only.
-        HardwareSettings.PerformanceModeActive = enabled;
-        HardwareSettings.PreferredPerformanceMode = enabled;
+        HardwareSettings.PerformanceMode = mode;
+        HardwareSettings.PreferredPerformanceMode = mode == PerformanceMode.Performance;
         return true;
     }
 
     private static bool ApplyPowerUnlock(string? value)
     {
-        if (!bool.TryParse(value, out var enabled))
+        if (!PerformanceModes.TryParse(value, out var mode))
             return false;
 
-        new PowerUnlockController().SetEnabled(enabled);
+        new PowerUnlockController().SetMode(mode);
+        return true;
+    }
+
+    private static bool SetFanNoiseMode(string? value)
+    {
+        if (!FanNoiseController.TryParse(value, out var mode))
+            return false;
+
+        FanNoiseController.Set(mode);
+        HardwareSettings.FanNoiseMode = (int)mode;
+        return true;
+    }
+
+    private static bool ApplyFanNoiseMode(string? value)
+    {
+        if (!FanNoiseController.TryParse(value, out var mode))
+            return false;
+
+        FanNoiseController.Set(mode);
+        return true;
+    }
+
+    private static bool SetFanLevel(string? value)
+    {
+        if (!FanLevelController.TryParse(value, out var level, out _))
+            return false;
+
+        if (!ApplyFanLevelCore(level))
+            return false;
+        HardwareSettings.FanLevel = level;
+        return true;
+    }
+
+    private static bool ApplyFanLevel(string? value)
+    {
+        if (!FanLevelController.TryParse(value, out var level, out _))
+            return false;
+
+        return ApplyFanLevelCore(level);
+    }
+
+    private static bool ApplyFanLevelCore(int level)
+    {
+        if (!FanLevelController.IsSupported() || !FanLevelController.Apply(level).Ok)
+            throw new PrivilegedCommandException(FanLevelController.FailureMessage);
+        return true;
+    }
+
+    private static bool SetPerformanceTuning(string? value)
+    {
+        if (!TryParsePerformanceTuning(value, out var serialized))
+            return false;
+
+        if (!ApplyPerformanceTuningCore(serialized))
+            return false;
+        HardwareSettings.PerformanceTuningValues = serialized;
+        return true;
+    }
+
+    private static bool ApplyPerformanceTuning(string? value)
+    {
+        if (!TryParsePerformanceTuning(value, out var serialized))
+            return false;
+
+        return ApplyPerformanceTuningCore(serialized);
+    }
+
+    private static bool TryParsePerformanceTuning(string? value, out string serialized)
+    {
+        serialized = string.Empty;
+        if (!PerformanceTuningProfile.TryLoad(out var profile) || profile is null
+            || !profile.TryParseValues(value, out var values))
+            return false;
+        serialized = PerformanceTuningProfile.Serialize(values);
+        return true;
+    }
+
+    private static bool ApplyPerformanceTuningCore(string serialized)
+    {
+        if (!PerformanceTuningProfile.TryLoad(out var profile) || profile is null
+            || !profile.TryParseValues(serialized, out var values)
+            || !HonorHnsdk.IsBasicTuningSupported
+            || !PerformanceTuningController.Apply(values).Ok)
+            throw new PrivilegedCommandException(PerformanceTuningController.FailureMessage);
+        return true;
+    }
+
+    private static bool SetGpuOverclock(string? value)
+    {
+        if (!GpuOverclockController.TryParseOffsets(value, out var core, out var memory))
+            return false;
+
+        if (!ApplyGpuOverclockCore(core, memory))
+            return false;
+        HardwareSettings.GpuOverclockCoreOffset = core;
+        HardwareSettings.GpuOverclockMemoryOffset = memory;
+        return true;
+    }
+
+    private static bool ApplyGpuOverclock(string? value)
+    {
+        if (!GpuOverclockController.TryParseOffsets(value, out var core, out var memory))
+            return false;
+
+        return ApplyGpuOverclockCore(core, memory);
+    }
+
+    private static bool ApplyGpuOverclockCore(int core, int memory)
+    {
+        if (!GpuOverclockController.IsSupported() || !GpuOverclockController.ApplyOffsets(core, memory).Ok)
+            throw new PrivilegedCommandException(GpuOverclockController.FailureMessage);
         return true;
     }
 

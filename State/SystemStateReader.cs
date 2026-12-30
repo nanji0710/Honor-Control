@@ -5,7 +5,7 @@ namespace HonorMagicBookHelper;
 /// <summary>
 /// What the operating system reports about the machine as a whole, as opposed to the
 /// firmware values in <see cref="DeviceState"/>. Everything here comes from user-mode
-/// APIs - system times, memory info, drive info, interface counters, the battery and the
+/// APIs - system times, memory info, GPU counters, interface counters, the battery and the
 /// energy meter counters - so it needs neither the privileged task nor administrator
 /// rights; that is also why it lives apart from the BIOS reads instead of extending
 /// <see cref="DeviceState"/>.
@@ -17,8 +17,10 @@ internal readonly record struct SystemState(
     int? CpuLoadPercent,
     long? MemoryUsedBytes,
     long? MemoryTotalBytes,
-    long? DiskFreeBytes,
-    long? DiskTotalBytes,
+    long? GpuMemoryUsedBytes,
+    long? GpuMemoryTotalBytes,
+    int? GpuTemperatureC,
+    int? GpuUtilizationPercent,
     long? NetworkDownBytesPerSecond,
     long? NetworkUpBytesPerSecond,
     double? BatteryPowerWatts,
@@ -36,8 +38,6 @@ internal sealed class SystemStateReader
 {
     private const uint IfOperStatusUp = 1;
     private const uint IfTypeSoftwareLoopback = 24;
-
-    private static readonly string? SystemDriveRoot = Path.GetPathRoot(Environment.SystemDirectory);
 
     // CPU load is the share of the time since the previous call that was not idle, so the
     // first call has no interval to divide by and reports nothing.
@@ -79,15 +79,17 @@ internal sealed class SystemStateReader
         }
         _lastTimestamp = now;
 
-        var disk = ReadSystemDrive();
+        var gpu = GpuSensors.Read();
         var memory = ReadMemory();
         var (down, up) = ReadNetwork(elapsed);
         return new SystemState(
             ReadCpuLoad(),
             memory?.Used,
             memory?.Total,
-            disk?.Free,
-            disk?.Total,
+            gpu.MemoryUsedBytes,
+            gpu.MemoryTotalBytes,
+            gpu.TemperatureC,
+            gpu.UtilizationPercent,
             down,
             up,
             // Both are cached by their own readers: the strip samples every second, the
@@ -137,20 +139,6 @@ internal sealed class SystemStateReader
         var total = (long)status.TotalPhys;
         var available = (long)status.AvailablePhys;
         return (Math.Max(0, total - available), total);
-    }
-
-    /// <summary>
-    /// The drive Windows itself is installed on: free space there is what a person means
-    /// by "how much room is left", and it exists on every machine.
-    /// </summary>
-    private static (long Free, long Total)? ReadSystemDrive()
-    {
-        if (string.IsNullOrEmpty(SystemDriveRoot))
-            return null;
-
-        return GetDiskFreeSpaceEx(SystemDriveRoot, out _, out var total, out var free)
-            ? ((long)free, (long)total)
-            : null;
     }
 
     private (long? Down, long? Up) ReadNetwork(long elapsedMilliseconds)
@@ -301,11 +289,6 @@ internal sealed class SystemStateReader
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetDiskFreeSpaceExW")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetDiskFreeSpaceEx(
-        string directoryName, out ulong freeBytesAvailable, out ulong totalNumberOfBytes, out ulong totalNumberOfFreeBytes);
 
     [DllImport("iphlpapi.dll")]
     private static extern uint GetBestInterface(uint destination, out uint index);

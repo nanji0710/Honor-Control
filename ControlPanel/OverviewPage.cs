@@ -26,7 +26,7 @@ internal enum SensorHint
 /// Overview: a strip of live sensor values and customizable dual-action shortcut tiles.
 /// The values come from the same <see cref="DeviceState"/> as the tray tooltip, so
 /// there can be no discrepancy between the window and the icon. The operating-system
-/// values (load, memory, free space, network) come from <see cref="SystemSensors"/>, which
+/// values (load, memory, GPU, network) come from <see cref="SystemSensors"/>, which
 /// is sampled while this page is on screen and not at all while it is not.
 ///
 /// Shortcut tiles fill a two-column grid row by row from <c>_configured</c>, hiding
@@ -63,7 +63,7 @@ internal sealed class OverviewPage : ControlPanelPage
     private Label _fanValue = null!;
     private Label _batterySensorValue = null!;
     private Label _memoryValue = null!;
-    private Label _diskValue = null!;
+    private Label _gpuValue = null!;
     private Label _networkValue = null!;
     private Label _sensorStale = null!;
     private FlatActionButton _sensorBindLink = null!;
@@ -612,12 +612,10 @@ internal sealed class OverviewPage : ControlPanelPage
         _batterySensorValue = AddSensor(strip, 2, 0, L.T("Батарея", "Battery", "电池"), PanelIcon.Battery);
 
         _memoryValue = AddSensor(strip, 0, 2, L.T("Память", "Memory", "内存"), PanelIcon.Memory);
-        var systemRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
-        var drive = systemRoot.TrimEnd('\\').TrimEnd(':');
-        _diskValue = AddSensor(
+        _gpuValue = AddSensor(
             strip, 1, 2,
-            L.T($"{drive}: свободно", $"{drive}: free", $"{drive}盘可用空间"),
-            PanelIcon.Disk);
+            L.T("Видеокарта", "GPU", "显卡"),
+            PanelIcon.Chip);
         _networkValue = AddSensor(strip, 2, 2, L.T("Сеть", "Network", "网络"), PanelIcon.Network);
 
         card.Controls.Add(strip);
@@ -1711,27 +1709,19 @@ internal sealed class OverviewPage : ControlPanelPage
                 }
                 break;
             case OverviewTileKind.Performance:
-                if (_state.HunterModeActive)
+            {
+                var perfMode = _state.PerformanceMode;
+                view.Value.Text = PerformanceModes.ShortName(perfMode);
+                view.Sub.Text = perfMode switch
                 {
-                    view.Value.Text = "HUNTER";
-                    view.Sub.Text = L.T(
-                        "управляется HONOR PC Manager",
-                        "controlled by HONOR PC Manager",
-                        "由电脑管家控制");
-                    ShowDotsMeter(view, 2, null, Tone.Muted, false);
-                }
-                else
-                {
-                    var perf = _state.PerformanceModeActive;
-                    view.Value.Text = perf
-                        ? L.T("производительный", "performance", "高性能")
-                        : L.T("умный", "smart", "智能");
-                    view.Sub.Text = perf
-                        ? L.T("Fn+P выключает", "Fn+P turns it off", "Fn+P 可关闭")
-                        : L.T("Fn+P включает", "Fn+P turns it on", "Fn+P 可开启");
-                    ShowDotsMeter(view, 2, perf ? 1 : 0, perf ? Tone.Accent : Tone.Muted, perf);
-                }
+                    PerformanceMode.Performance => L.T("Fn+P выключает", "Fn+P turns it off", "Fn+P 可关闭"),
+                    PerformanceMode.Hunter => L.T("нажмите для переключения", "tap to switch", "点击切换"),
+                    _ => L.T("нажмите для переключения", "tap to switch", "点击切换")
+                };
+                var index = perfMode switch { PerformanceMode.Performance => 1, PerformanceMode.Hunter => 2, _ => 0 };
+                ShowDotsMeter(view, 3, index, perfMode == PerformanceMode.Smart ? Tone.Muted : Tone.Accent, perfMode != PerformanceMode.Smart);
                 break;
+            }
             case OverviewTileKind.KeepAwake:
             {
                 var on = Owner.KeepAwake.IsActive;
@@ -2567,12 +2557,6 @@ internal sealed class OverviewPage : ControlPanelPage
     private async Task TogglePerformanceTileAsync()
     {
         var statusLabel = _statusLabel;
-        if (_state.HunterModeActive)
-        {
-            SetStatus(statusLabel, L.T("управляется HONOR PC Manager", "controlled by HONOR PC Manager", "由电脑管家控制"), null);
-            return;
-        }
-
         var kind = OverviewTileKind.Performance;
         if (_busyTiles.Contains(kind))
             return;
@@ -2582,10 +2566,10 @@ internal sealed class OverviewPage : ControlPanelPage
             return;
         }
 
-        // Match BatteryPage's manual switch pre-check: only gate enabling, never turning performance off.
+        // Match BatteryPage's manual choice pre-check: only gate enabling, never turning performance off.
         // Give the exact AC / 20% battery policy reason inline instead of writing EC first and rolling back.
-        var enablePerformance = !_state.PerformanceModeActive;
-        if (enablePerformance && !PerformanceModePolicy.CanEnable(out var reason))
+        var next = PerformanceModes.Next(_state.PerformanceMode);
+        if (next != PerformanceMode.Smart && !PerformanceModePolicy.CanEnable(out var reason))
         {
             SetStatus(statusLabel, reason, AppTheme.Danger);
             return;
@@ -2596,8 +2580,8 @@ internal sealed class OverviewPage : ControlPanelPage
         BeginTileBusy(kind);
         try
         {
-            var result = await PerformanceApplyService.ApplyPerformanceAsync(
-                enablePerformance, null, "panel", true, Owner.NotifyPerformanceModeChanged, Owner.RequestSensorRefresh);
+            var result = await PerformanceApplyService.ApplyPerformanceModeAsync(
+                next, null, "panel", true, Owner.NotifyPerformanceModeChanged, Owner.RequestSensorRefresh);
             if (IsDisposed)
                 return;
             ShowPerformanceResult(statusLabel, null, result, kind);
@@ -3534,17 +3518,12 @@ internal sealed class OverviewPage : ControlPanelPage
         }
 
         var current = WindowsPowerModeController.GetCurrentMode();
-        var includeBest = !_state.HunterModeActive
-            && (HardwareSettings.PerformanceModeActive || PerformanceModePolicy.CanEnable(out _));
+        var mode = HardwareSettings.PerformanceMode;
+        var includeBest = mode != PerformanceMode.Smart || PerformanceModePolicy.CanEnable(out _);
         var next = OverviewTileLayout.NextWindowsPowerMode(current, includeBest);
 
-        if (next == WindowsPowerMode.BestPerformance && !HardwareSettings.PerformanceModeActive)
+        if (next == WindowsPowerMode.BestPerformance && mode == PerformanceMode.Smart)
         {
-            if (_state.HunterModeActive)
-            {
-                ShowTileStatus(kind, L.T("управляется HONOR PC Manager", "controlled by HONOR PC Manager", "由电脑管家控制"), null);
-                return;
-            }
             if (!PerformanceModePolicy.CanEnable(out var reason))
             {
                 ShowTileStatus(kind, reason, AppTheme.Danger);
@@ -3556,8 +3535,9 @@ internal sealed class OverviewPage : ControlPanelPage
             BeginTileBusy(kind);
             try
             {
-                var result = await PerformanceApplyService.ApplyPerformanceAsync(
-                    true, WindowsPowerMode.BestPerformance, "panel", true, Owner.NotifyPerformanceModeChanged, Owner.RequestSensorRefresh);
+                var result = await PerformanceApplyService.ApplyPerformanceModeAsync(
+                    PerformanceMode.Performance, WindowsPowerMode.BestPerformance, "panel", true,
+                    Owner.NotifyPerformanceModeChanged, Owner.RequestSensorRefresh);
                 if (IsDisposed)
                     return;
                 ShowPerformanceResult(_statusLabel, null, result, kind);
@@ -3572,15 +3552,16 @@ internal sealed class OverviewPage : ControlPanelPage
             return;
         }
 
-        if (next != WindowsPowerMode.BestPerformance && HardwareSettings.PerformanceModeActive)
+        if (next != WindowsPowerMode.BestPerformance && mode != PerformanceMode.Smart)
         {
             _busyTiles.Add(kind);
             _batterySwitchBusy = true;
             BeginTileBusy(kind);
             try
             {
-                var result = await PerformanceApplyService.ApplyPerformanceAsync(
-                    false, next, "panel", true, Owner.NotifyPerformanceModeChanged, Owner.RequestSensorRefresh);
+                var result = await PerformanceApplyService.ApplyPerformanceModeAsync(
+                    PerformanceMode.Smart, next, "panel", true,
+                    Owner.NotifyPerformanceModeChanged, Owner.RequestSensorRefresh);
                 if (IsDisposed)
                     return;
                 ShowPerformanceResult(_statusLabel, null, result, kind);
@@ -4644,7 +4625,11 @@ internal sealed class OverviewPage : ControlPanelPage
         _memoryValue.Text = system is { MemoryUsedBytes: { } used, MemoryTotalBytes: { } total }
             ? $"{Gigabytes(used, "0.0")} / {Gigabytes(total, "0")} " + ByteUnit
             : "—";
-        _diskValue.Text = system.DiskFreeBytes is { } free ? $"{Gigabytes(free, "0")} " + ByteUnit : "—";
+        _gpuValue.Text = FormatGpu(
+            system.GpuMemoryUsedBytes,
+            system.GpuMemoryTotalBytes,
+            system.GpuTemperatureC,
+            system.GpuUtilizationPercent);
         _networkValue.Text = FormatNetwork(system.NetworkDownBytesPerSecond, system.NetworkUpBytesPerSecond);
     }
 
@@ -4719,6 +4704,19 @@ internal sealed class OverviewPage : ControlPanelPage
             + " · "
             + (load is { } percent ? $"{percent}%" : "—")
             + (watts is { } power ? " · " + FormatPower(power, withSign: false) : string.Empty);
+
+    internal static string FormatGpu(long? used, long? total, int? temperature, int? utilization)
+    {
+        if (used is null && total is null && temperature is null && utilization is null)
+            return "—";
+
+        var memory = used is { } usedBytes && total is { } totalBytes && totalBytes > 0
+            ? $"{Gigabytes(usedBytes, "0.0")}/{Gigabytes(totalBytes, "0")} {ByteUnit}"
+            : "—";
+        var temp = temperature is { } value ? $"{value} °C" : "—";
+        var load = utilization is { } percent ? $"{percent}%" : "—";
+        return $"{memory} · {temp} · {load}";
+    }
 
     private static string FormatBattery(int? temperature, double? watts)
         => (temperature is { } value ? $"{value} °C" : "—")

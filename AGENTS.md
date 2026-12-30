@@ -85,6 +85,14 @@
 - 等结果用 `RegNotifyChangeKeyValue`，先注册通知再查结果，勿 sleep 轮询。
 - 写入成功后 `RefreshSensorsBestEffort` 回填快照，并保留刚写入的阈值/背光/性能模式（防 EC 滞后回旧值）。
 - 固件事件 ≠ 固件动作：触控板 `0E` 只上报手势/按压，窗口动作须自实现（`WindowCornerActions`）；不认识的 `0E` 字节至少记一行日志。
+- 性能模式三态：`0x0E04` 读值 / `0x0F04` 写入字节 2 = 0 智能 / 1 高能 / 3 狂战（HUNTER），`PowerUnlockController.CommandFor` 与 `PerformanceModes` 是唯一编码/解析处；`HardwareSettings.PerformanceMode` 投影旧的两个布尔键，保持旧注册表兼容。Fn+P 仍只切换智能/高能。
+- 显卡模式走 `\\.\MNDevice`（IOCTL `0x80002000`，输入 `{version=1, packed}`，输出 4 字节）：查询 `0x2B06`，设置 `0x3A06 | mode<<16`（0 集显 / 1 独显直连 / 2 混合，重启生效）。驱动只接受镜像路径以 `\HONOR\PCManager\HnPerfPowerNexus.exe` 结尾的进程，所以 `GpuModeController` 在本地数据目录硬链接（跨卷时复制）自身并以 `--gpu-mode-helper` 运行，不得在主进程直接打开 MNDevice；待重启目标存 `HardwareSettings.GpuModePending`。
+- 风扇噪音模式：`0x0C07` 字节 2 写 mode-1（1 安静 / 2 常规 / 3 嘈杂）；固件无已验证的回读命令，选择存 `HardwareSettings.FanNoiseMode`。
+- 荣耀 HNSDK（`Hardware/HonorHnsdk.cs`）：动态加载已安装的 HunterCamp `HNSDK.dll` 并调用 `HNSDK_Init(1)`，所有能力用 SDK 查询（不得按机型/型号写死）；写入在普通权限返回失败，统一走特权任务（`--apply-fan-level` / `--apply-gpu-overclock` / `--apply-performance-tuning`），不得把厂商 DLL 打包进仓库。
+- 风扇档位：仅当 `HNSDK_IsFanLevelEnable` 且有 `HNSDK_AdjustSmartFan` 时显示，档位范围 = `HNSDK_GetHunterSurpportFanLevel`（0..count-1），默认读 `HunterCampSmartFan.xml` 的 `FanLevelLast`，选择存 `HardwareSettings.FanLevel`。
+- GPU 超频：`HNSDK_SetGpuOverClockG/M` 的参数是 kHz（MHz × 1000），必须先 Init 且经特权任务写入；核心 0–200 / 显存 0–400 MHz，默认值读 `HunterCampCustomMode.xml` 的 `EVGAPrecision`/`VideoMemoryOverclocking`（缺省回退 150/300），偏移存 `GpuOverclockCoreOffset/MemoryOffset` 并在启动时静默重应用。
+- 功耗调节：`HNSDK_SetBasicOptimizeItems` 仅支持自定义模式（Hunter 自定义）机型，以 `HNSDK_GetSupportMode()` 的 bit11 与 bit4 判定；仅 `IsHighPerformanceModAble`/`IsHunterModAble` 为真不代表可用（NWB2-G 支持掩码为 0，调用返回 FAILURE），不支持时隐藏卡片。参数范围/默认值从 `HunterCampCustomMode.xml` 按 `HNSDK_Is5070TiGpu` 选择 CPUBase/GPUBase 块解析。
+- 2026 新触控板（`VID_347D:7853`，如 `ACPI\BLTP785`）只有 33 字节厂商集合：手势子命令 `0x07`–`0x0A` 与旧款相同，按压灵敏度/振动子命令 `0x01`/`0x02` 不适用；`TouchpadVendorLink.SupportsForcePadFeel` 以报告长度 ≤ 9 区分旧 ForcePad，新设备只显示手势。33 字节设备必须用 `HidD_SetOutputReport` 写入（`WriteFile` 返回 87/ERROR_INVALID_PARAMETER），旧 9 字节设备继续用 `WriteFile`。
 - 需提权的一次性系统工具（如 `powercfg /batteryreport`）加参数交特权任务，勿另开 UAC（特例：`DriverTransferService` 驱动导入导出有意每次弹 UAC）。
 - 每次读传感器会起特权进程：托盘悬停等 400 ms，之后 30 s 一次。
 - 卸载只删自有项：任务、HKLM 授权、`HKLM\SOFTWARE\HonorMagicBookHelper`、`%ProgramData%\HonorMagicBookHelper` 走一次 `--remove-privileged-task`；Run 值、`HKCU\Software\HonorMagicBookHelper`、`%LocalAppData%\HonorMagicBookHelper` 由托盘在 `Application.Run` 返回后删（运行中删会重建）；不改硬件充电上限。

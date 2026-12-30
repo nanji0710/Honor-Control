@@ -34,7 +34,7 @@ internal sealed class TouchpadPage : ControlPanelPage
         BuildHeader(
             L.T("Сенсорный ввод", "Touch", "触控"));
 
-        var hasTouchpad = TouchpadHapticsController.IsSupported();
+        var hasTouchpad = TouchpadVendorLink.IsSupported();
         var hasTouchscreen = TouchscreenController.IsSupported();
 
         if (hasTouchpad)
@@ -96,50 +96,61 @@ internal sealed class TouchpadPage : ControlPanelPage
             null,
             out _, PanelIcon.Touchpad);
 
-        var pressureChoices = new List<RadioButton>();
-        foreach (var (level, ru, en, zh) in new[]
-                 {
-                     (TouchpadPressureSensitivity.Low, "Низкая", "Low", "低"),
-                     (TouchpadPressureSensitivity.High, "Высокая", "High", "高")
-                 })
+        var supportsFeel = TouchpadVendorLink.SupportsForcePadFeel;
+        if (supportsFeel)
         {
-            // No icon on the options: the caption of the row already carries the pressure
-            // icon, and the same one on both buttons said nothing the text did not.
-            var button = CreateChoice(L.T(ru, en, zh), TintForPressure(level));
-            button.CheckedChanged += (_, _) =>
+            var pressureChoices = new List<RadioButton>();
+            foreach (var (level, ru, en, zh) in new[]
+                     {
+                         (TouchpadPressureSensitivity.Low, "Низкая", "Low", "低"),
+                         (TouchpadPressureSensitivity.High, "Высокая", "High", "高")
+                     })
             {
-                if (!_updating && button.Checked)
-                    _ = ApplyPressureAsync(level);
-            };
-            _pressureButtons.Add((level, button));
-            pressureChoices.Add(button);
-        }
-        card.Controls.Add(CreateLabeledChoiceGroup(
-            L.T("Чувствительность нажатия", "Press sensitivity", "按压灵敏度"),
-            pressureChoices, icon: PanelIcon.Pressure));
+                // No icon on the options: the caption of the row already carries the pressure
+                // icon, and the same one on both buttons said nothing the text did not.
+                var button = CreateChoice(L.T(ru, en, zh), TintForPressure(level));
+                button.CheckedChanged += (_, _) =>
+                {
+                    if (!_updating && button.Checked)
+                        _ = ApplyPressureAsync(level);
+                };
+                _pressureButtons.Add((level, button));
+                pressureChoices.Add(button);
+            }
+            card.Controls.Add(CreateLabeledChoiceGroup(
+                L.T("Чувствительность нажатия", "Press sensitivity", "按压灵敏度"),
+                pressureChoices, icon: PanelIcon.Pressure));
 
-        var hapticsChoices = new List<RadioButton>();
-        foreach (var (level, ru, en, zh) in new[]
-                 {
-                     (TouchpadHapticsLevel.Low, "Низкая", "Low", "低"),
-                     (TouchpadHapticsLevel.Medium, "Средняя", "Medium", "中"),
-                     (TouchpadHapticsLevel.High, "Высокая", "High", "高")
-                 })
-        {
-            // Text-only choices match the pressure row directly above; the row caption already
-            // carries the haptics icon.
-            var button = CreateChoice(L.T(ru, en, zh), TintForHaptics(level));
-            button.CheckedChanged += (_, _) =>
+            var hapticsChoices = new List<RadioButton>();
+            foreach (var (level, ru, en, zh) in new[]
+                     {
+                         (TouchpadHapticsLevel.Low, "Низкая", "Low", "低"),
+                         (TouchpadHapticsLevel.Medium, "Средняя", "Medium", "中"),
+                         (TouchpadHapticsLevel.High, "Высокая", "High", "高")
+                     })
             {
-                if (!_updating && button.Checked)
-                    _ = ApplyHapticsAsync(level);
-            };
-            _hapticsButtons.Add((level, button));
-            hapticsChoices.Add(button);
+                // Text-only choices match the pressure row directly above; the row caption already
+                // carries the haptics icon.
+                var button = CreateChoice(L.T(ru, en, zh), TintForHaptics(level));
+                button.CheckedChanged += (_, _) =>
+                {
+                    if (!_updating && button.Checked)
+                        _ = ApplyHapticsAsync(level);
+                };
+                _hapticsButtons.Add((level, button));
+                hapticsChoices.Add(button);
+            }
+            card.Controls.Add(CreateLabeledChoiceGroup(
+                L.T("Сила вибрации", "Vibration strength", "振动强度"),
+                hapticsChoices, icon: PanelIcon.Haptics));
         }
-        card.Controls.Add(CreateLabeledChoiceGroup(
-            L.T("Сила вибрации", "Vibration strength", "振动强度"),
-            hapticsChoices, icon: PanelIcon.Haptics));
+        else
+        {
+            card.Controls.Add(CreateDescription(L.T(
+                "Чувствительность нажатия и вибрация для этого тачпада пока недоступны.",
+                "Press sensitivity and vibration are not available for this touchpad yet.",
+                "此触控板的按压灵敏度和振动暂未支持。")));
+        }
 
         _feelDefault = new Label
         {
@@ -309,11 +320,13 @@ internal sealed class TouchpadPage : ControlPanelPage
             button.Checked = haptics == level;
         if (_feelDefault is not null)
         {
-            _feelDefault.Text = pressure is null || haptics is null
-                ? L.T("Невыбранное значение остаётся заводским.",
-                    "An unselected value keeps the factory setting.",
-                    "未选的项保持出厂设置。")
-                : string.Empty;
+            _feelDefault.Text = _pressureButtons.Count == 0 && _hapticsButtons.Count == 0
+                ? string.Empty
+                : pressure is null || haptics is null
+                    ? L.T("Невыбранное значение остаётся заводским.",
+                        "An unselected value keeps the factory setting.",
+                        "未选的项保持出厂设置。")
+                    : string.Empty;
             _feelDefault.Visible = _feelDefault.Text.Length > 0;
         }
         RebuildGestureSection();

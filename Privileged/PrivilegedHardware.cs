@@ -636,7 +636,30 @@ internal static class PrivilegedHardware
     internal const string PowerUnlockElevationArgument = "--apply-power-unlock-elevated";
 
     internal static Task<bool> TryRunPowerUnlockTaskAsync(bool enabled, Elevation elevation = Elevation.Interactive)
-        => Task.Run(() => TryRunTask(elevation, PowerUnlockTaskArgument, enabled.ToString()));
+        => TryRunPowerUnlockTaskAsync(enabled ? PerformanceMode.Performance : PerformanceMode.Smart, elevation);
+
+    internal static Task<bool> TryRunPowerUnlockTaskAsync(PerformanceMode mode, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, PowerUnlockTaskArgument, mode.ToString()));
+
+    internal const string FanNoiseTaskArgument = "--apply-noise-mode";
+
+    internal static Task<bool> TryRunFanNoiseTaskAsync(FanNoiseMode mode, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, FanNoiseTaskArgument, mode.ToString()));
+
+    internal const string FanLevelTaskArgument = "--apply-fan-level";
+
+    internal static Task<bool> TryRunFanLevelTaskAsync(int level, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, FanLevelTaskArgument, level.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+
+    internal const string PerformanceTuningTaskArgument = "--apply-performance-tuning";
+
+    internal static Task<bool> TryRunPerformanceTuningTaskAsync(string values, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, PerformanceTuningTaskArgument, values));
+
+    internal const string GpuOverclockTaskArgument = "--apply-gpu-overclock";
+
+    internal static Task<bool> TryRunGpuOverclockTaskAsync(int coreMhz, int memoryMhz, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, GpuOverclockTaskArgument, $"{coreMhz},{memoryMhz}"));
 
     internal static Task<bool> TryRunTouchscreenTaskAsync(bool off)
         => Task.Run(() => TryRunTask(Elevation.Interactive, "--apply-touchscreen-off", off.ToString()));
@@ -1036,8 +1059,30 @@ internal static class PrivilegedHardware
             case BatteryThresholdsArgument when BatteryProtectionController.TryParseThresholds(value, out var start, out var end):
                 new BatteryProtectionController().SetThresholds(start, end);
                 return true;
-            case PowerUnlockTaskArgument when bool.TryParse(value, out var enabled):
-                new PowerUnlockController().SetEnabled(enabled);
+            case PowerUnlockTaskArgument when PerformanceModes.TryParse(value, out var powerMode):
+                new PowerUnlockController().SetMode(powerMode);
+                return true;
+            case FanNoiseTaskArgument when FanNoiseController.TryParse(value, out var noiseMode):
+                FanNoiseController.Set(noiseMode);
+                return true;
+            case FanLevelTaskArgument when int.TryParse(value, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out var fanLevel)
+                && fanLevel == FanLevelController.Normalize(fanLevel, FanLevelController.MaxLevel):
+                if (!FanLevelController.IsSupported()
+                    || !FanLevelController.Apply(fanLevel).Ok)
+                    throw new PrivilegedCommandException(FanLevelController.FailureMessage);
+                return true;
+            case PerformanceTuningTaskArgument when PerformanceTuningProfile.TryLoad(out var tuningProfile)
+                && tuningProfile is not null
+                && tuningProfile.TryParseValues(value, out var tuningValues):
+                if (!HonorHnsdk.IsBasicTuningSupported
+                    || !PerformanceTuningController.Apply(tuningValues).Ok)
+                    throw new PrivilegedCommandException(PerformanceTuningController.FailureMessage);
+                return true;
+            case GpuOverclockTaskArgument when GpuOverclockController.TryParseOffsets(value, out var coreOffset, out var memoryOffset):
+                if (!GpuOverclockController.IsSupported()
+                    || !GpuOverclockController.ApplyOffsets(coreOffset, memoryOffset).Ok)
+                    throw new PrivilegedCommandException(GpuOverclockController.FailureMessage);
                 return true;
             case "--apply-camera-off" when bool.TryParse(value, out var cameraOff):
                 CameraMuteController.SetCameraOff(cameraOff);

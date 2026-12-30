@@ -29,6 +29,13 @@ internal static class HardwareSettings
     private const string PerformanceModeValue = "PerformanceModeActive";
     private const string PreferredPerformanceModeValue = "PreferredPerformanceModeActive";
     private const string HunterModeValue = "HunterModeActive";
+    private const string GpuModePendingValue = "GpuModePending";
+    private const string FanNoiseModeValue = "FanNoiseMode";
+    private const string GpuOverclockEnabledValue = "GpuOverclockEnabled";
+    private const string GpuOverclockCoreOffsetValue = "GpuOverclockCoreOffset";
+    private const string GpuOverclockMemoryOffsetValue = "GpuOverclockMemoryOffset";
+    private const string FanLevelValue = "FanLevel";
+    private const string PerformanceTuningValuesValue = "PerformanceTuningValues";
     private const string BatteryProtectionValue = "BatteryProtectionMode";
     private const string PreferredBatteryProtectionValue = "PreferredBatteryProtectionMode";
     private const string OneTimeFullChargeRestoreValue = "OneTimeFullChargeRestoreMode";
@@ -896,6 +903,22 @@ internal static class HardwareSettings
     }
 
     /// <summary>
+    /// The performance mode as one value. The two flags stay the storage keys so older
+    /// builds and the sensor snapshot keep their meaning; HUNTER wins when both are set.
+    /// </summary>
+    internal static PerformanceMode PerformanceMode
+    {
+        get => HunterModeActive
+            ? PerformanceMode.Hunter
+            : PerformanceModeActive ? PerformanceMode.Performance : PerformanceMode.Smart;
+        set
+        {
+            PerformanceModeActive = value == PerformanceMode.Performance;
+            HunterModeActive = value == PerformanceMode.Hunter;
+        }
+    }
+
+    /// <summary>
     /// User's manual performance mode choice when automatic Windows power mode switching
     /// is off. Sensor polls leave it alone so startup can restore it on AC power.
     /// </summary>
@@ -937,13 +960,74 @@ internal static class HardwareSettings
     }
 
     /// <summary>
-    /// HUNTER mode, the third mode of gaming models. Only
-    /// HONOR PC Manager enables it; the application shows the mode but does not switch it.
+    /// HUNTER mode (狂战), the third mode of gaming models. It is written through the same
+    /// 0x0F04 command with the raw value 3; the flag stays separate because snapshots and
+    /// the event handlers still carry the two-state pair.
     /// </summary>
     internal static bool HunterModeActive
     {
         get => ReadInt(HunterModeValue) is { } value && value != 0;
         set => WriteInt(HunterModeValue, value ? 1 : 0);
+    }
+
+    /// <summary>
+    /// The target graphics mode written for the next boot, kept until the firmware reports
+    /// the same mode as the current boot mode. null - no switch is pending.
+    /// </summary>
+    internal static GpuMode? GpuModePending
+    {
+        get => ReadInt(GpuModePendingValue) is { } value && value is >= 0 and <= 2
+            ? (GpuMode)value
+            : null;
+        set => WriteInt(GpuModePendingValue, value is { } mode ? (int)mode : null);
+    }
+
+    /// <summary>
+    /// Last fan noise mode chosen (1 quiet, 2 standard, 3 noisy). The firmware command has
+    /// no matching read on the tested models, so the stored value is the only state the UI
+    /// can show; null - the person has not chosen one yet.
+    /// </summary>
+    internal static int? FanNoiseMode
+    {
+        get => ReadInt(FanNoiseModeValue) is { } value && value is >= 1 and <= 3 ? value : null;
+        set => WriteInt(FanNoiseModeValue, value is { } mode && mode is >= 1 and <= 3 ? mode : null);
+    }
+
+    /// <summary>
+    /// Whether the GPU overclock offsets below are enabled. The offsets are applied through
+    /// HONOR's HNSDK when it is present and the user toggles the card; the state is kept so
+    /// the card can show the current choice across sessions.
+    /// </summary>
+    internal static bool GpuOverclockEnabled
+    {
+        get => ReadInt(GpuOverclockEnabledValue) is { } value && value != 0;
+        set => WriteInt(GpuOverclockEnabledValue, value ? 1 : 0);
+    }
+
+    internal static int GpuOverclockCoreOffset
+    {
+        get => ReadInt(GpuOverclockCoreOffsetValue) ?? 0;
+        set => WriteInt(GpuOverclockCoreOffsetValue, value);
+    }
+
+    internal static int GpuOverclockMemoryOffset
+    {
+        get => ReadInt(GpuOverclockMemoryOffsetValue) ?? 0;
+        set => WriteInt(GpuOverclockMemoryOffsetValue, value);
+    }
+
+    /// <summary>Last fan level applied through HNSDK; null until the person chooses one.</summary>
+    internal static int? FanLevel
+    {
+        get => ReadInt(FanLevelValue);
+        set => WriteInt(FanLevelValue, value);
+    }
+
+    /// <summary>Applied CPU/GPU power limits in HNSDK_SetBasicOptimizeItems order, comma-separated.</summary>
+    internal static string? PerformanceTuningValues
+    {
+        get => ReadString(PerformanceTuningValuesValue);
+        set => WriteString(PerformanceTuningValuesValue, value);
     }
 
     /// <summary>
