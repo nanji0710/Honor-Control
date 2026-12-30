@@ -15,9 +15,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Verify
         shell: pwsh
@@ -27,7 +28,7 @@ jobs:
         shell: pwsh
         run: ./build.ps1
 
-      # The tag and the version in the csproj must match: otherwise the app
+      # The tag and the workspace version must match: otherwise the app
       # offers an update from the tag while the FileVersion check refuses to
       # install it. A suffix after a dash (-local.1) does not take part in the
       # comparison.
@@ -35,11 +36,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
-          [xml]$project = Get-Content HonorMagicBookHelper.csproj
-          $version = [string]$project.Project.PropertyGroup.Version
+          $manifest = Get-Content Cargo.toml -Raw
+          $version = [regex]::Match($manifest, '(?ms)\[workspace\.package\].*?^version\s*=\s*"([^"]+)"').Groups[1].Value
           $tagVersion = $env:GITHUB_REF_NAME.TrimStart('v').Split('-')[0]
           if ($tagVersion -ne $version) {
-            throw "Tag $env:GITHUB_REF_NAME does not match project version $version"
+            throw "Tag $env:GITHUB_REF_NAME does not match workspace version $version"
           }
 
       - uses: actions/upload-artifact@v4
@@ -71,13 +72,13 @@ jobs:
       # the release page shows its body in full - by 2.17.4 that was 63,000 characters
       # of every past version against a limit of 125,000 for a release body, so the
       # publishing step would eventually fail. The section is taken by position, not
-      # by an exact heading: the version in the csproj must appear in it, which is what
+      # by an exact heading: the version in Cargo.toml must appear in it, which is what
       # keeps a forgotten rename from publishing the notes of the wrong version.
       - name: Take the section of this version
         shell: pwsh
         run: |
-          $project = [xml](Get-Content HonorMagicBookHelper.csproj)
-          $version = [string]$project.Project.PropertyGroup.Version
+          $manifest = Get-Content Cargo.toml -Raw
+          $version = [regex]::Match($manifest, '(?ms)\[workspace\.package\].*?^version\s*=\s*"([^"]+)"').Groups[1].Value
           $lines = Get-Content RELEASE_NOTES.md
           $start = -1
           $end = $lines.Count

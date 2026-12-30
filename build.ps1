@@ -3,30 +3,39 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $output = Join-Path $root 'dist'
 
-# The bundle stays compressed and without ReadyToRun - the fastest of the four combinations
-# measured here, one privileged command per launch (argument-only start, median of six):
-#   compressed, no R2R   142-174 ms    48 MB   <- this
-#   compressed + R2R     360-381 ms    52 MB   (compression loads the assemblies from memory,
-#                                               where the precompiled code is not used, and the
-#                                               larger bundle costs more than it saves)
-#   raw, no R2R          142-155 ms   104 MB
-#   raw + R2R            163-164 ms   119 MB
-# Re-measure before changing either switch: every sensor read and every write starts this exe.
+# The GNU toolchain needs MinGW binutils on PATH for linking; the local
+# developer layout keeps rustup in ~/.cargo and WinLibs in ~/.winlibs.
+$cargoBin = Join-Path $HOME '.cargo\bin'
+if (Test-Path $cargoBin) { $env:PATH = "$cargoBin;$env:PATH" }
+$winlibsBin = Join-Path $HOME '.winlibs\mingw64\bin'
+if (Test-Path $winlibsBin) { $env:PATH = "$winlibsBin;$env:PATH" }
 
-Remove-Item $output -Recurse -Force -ErrorAction SilentlyContinue
-dotnet publish (Join-Path $root 'HonorMagicBookHelper.csproj') `
-    -c Release `
-    -r win-x64 `
-    --self-contained true `
-    -p:PublishSingleFile=true `
-    -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:EnableCompressionInSingleFile=true `
-    -p:DebugType=None `
-    -p:DebugSymbols=false `
-    -o $output
-if ($LASTEXITCODE -ne 0) {
-    throw "dotnet publish failed with exit code $LASTEXITCODE"
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    throw 'cargo was not found on PATH. Install Rust from https://rustup.rs (stable toolchain).'
 }
 
-Get-ChildItem $output -File | Where-Object Name -ne 'HonorMagicBookHelper.exe' | Remove-Item -Force
+Push-Location $root
+try {
+    cargo build --release -p honor-app --locked
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    Pop-Location
+}
+
+$built = Join-Path $root 'target\release\HonorMagicBookHelper.exe'
+if (-not (Test-Path $built)) {
+    throw "Build output not found: $built"
+}
+
+Remove-Item $output -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Path $output -Force | Out-Null
+Copy-Item $built (Join-Path $output 'HonorMagicBookHelper.exe')
+# GNU toolchains link WebView2Loader.dll dynamically; MSVC embeds it statically.
+$loader = Join-Path $root 'target\release\WebView2Loader.dll'
+if (Test-Path $loader) {
+    Copy-Item $loader (Join-Path $output 'WebView2Loader.dll')
+}
+
 Write-Host "Done: $output\HonorMagicBookHelper.exe"

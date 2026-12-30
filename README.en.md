@@ -8,16 +8,15 @@
 
 [简体中文](README.md) | **English** | [Русский](README.ru.md)
 
-**Honor MagicBook Helper** talks to the laptop's BIOS directly to manage everyday HONOR MagicBook hardware controls (charge limit, keyboard backlight, smart/high/HUNTER performance modes, GPU mode, fan noise mode and fan level, GPU overclock, refresh rate, eye comfort and colour modes, touchpad, audio, and driver updates), so **HONOR PC Manager is not needed** (PC Manager's software-layer scheduling is not included). This project is based on [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper), building on its hardware interface and tray foundation.
+**Honor MagicBook Helper** talks to the laptop's BIOS directly to manage everyday HONOR MagicBook hardware controls (charge limit, keyboard backlight, smart/performance/HUNTER modes, GPU mode, fan noise mode and fan level, GPU overclock, refresh rate, eye comfort, touchpad, audio, and driver updates), so **HONOR PC Manager is not needed** (PC Manager's software-layer scheduling is not included). This project is based on [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper), with its hardware interface and tray foundation from upstream; this version is rewritten as a Rust workspace with a Tauri v2 backend and a static HTML/CSS/JS interface.
 
-- **Portable**: a single `HonorMagicBookHelper.exe` of about 48 MB. No installer, no .NET runtime to install.
-- **Lightweight**: a tray icon and a panel that opens on demand. No background service.
+- **Portable**: a single `HonorMagicBookHelper.exe` (MSVC release builds link the WebView2 loader statically; GNU builds also need the `WebView2Loader.dll` shipped beside the exe), with no installer and no .NET runtime. The interface uses the system WebView2 Runtime (usually present on Windows 11; on Windows 10 install Microsoft Edge WebView2 Runtime if it is missing).
+- **Lightweight**: a tray icon and a control panel that opens on demand. No background service.
+- **Modern interface**: an eight-page sidebar layout, customisable quick-access tiles, light and dark themes, and Simplified Chinese, English and Russian.
 - **No data collection**: no telemetry. It goes online only to check for updates and look up drivers; see [Network and privacy](#network-and-privacy).
 
-![Honor MagicBook Helper control panel](Assets/Screenshot.en.png)
-
 > [!NOTE]
-> **Scope & notice**: This is an unofficial open-source tool, not affiliated with HONOR. It has been tested in full only on the **HONOR MagicBook Pro 14 2026 (`ZQC-P`, BIOS 1.12)**. Hardware changes are executed by the laptop's BIOS/EC and availability on other models depends on their BIOS—please evaluate for your model. Compatibility reports from other models (using the sanitized self-test in Settings) are welcome via [Issues](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues).
+> **Scope & notice**: This is an unofficial open-source tool, not affiliated with HONOR. It has been tested in full only on the **HONOR MagicBook Pro 14 2026 (`ZQC-P`, BIOS 1.12)**. Hardware changes are executed by the laptop's BIOS/EC and availability on other models depends on their BIOS—please evaluate for your model. Compatibility reports from other models (using the self-test on the Settings page) are welcome via [Issues](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues).
 
 ## Contents
 
@@ -37,42 +36,40 @@
 
 | Area | What it does | Where |
 | --- | --- | --- |
-| Battery & performance | Four charge limits (Off / Home 40–70% / Office 70–90% / Travel 95–100%), one-time 100% charge, battery condition/cycle count & Windows report export, power on when lid opens; smart / high / HUNTER performance modes, GPU mode (integrated / hybrid / discrete MUX, takes effect after a restart), fan noise mode, fan level (HNSDK), GPU overclock (uses the installed HONOR HNSDK), CPU power limits (uses the installed HONOR HNSDK), power limits (on models with custom mode), Windows power mode with AC/battery auto-switching; low-battery, low-power charger, and port power error alerts | Panel, tray, Fn+P |
-| Keyboard | Three backlight levels, auto-off timeout & schedule; F1–F12 hotkey mode; Windows key lock (Enabled / Keep combos / Block all); remap F7 / F8 / F10 / F12 / Fn+R / YOYO (HONOR's assistant key) to any of 23 actions | Panel, tray, Fn+Space, Ctrl+Win |
-| Display & colour | Discovers all supported refresh rates (AC/battery auto-switch, skip fullscreen, or manual); Keep awake (prevent sleep with timer); DDC/CI brightness sliders & sync for external monitors; 13 calibrated colour modes synced with Windows colour profiles | Panel, tray, Fn+R |
-| Eye comfort | Eye comfort with 3 colour temperatures, e-book / comfort display, natural light, hourly schedule; detects HDR & auto colour management; BIOS factory colour profile recovery when missing | Panel, tray |
-| Touch | Press sensitivity, vibration strength, edge swipes for brightness/volume, two-finger panel gesture, corner press to minimise/close windows (closes only the current tab in tabbed browsers such as Edge and Chrome); dedicated touchscreen toggle | Panel, tray, F3 |
-| Audio & privacy keys | Five speaker profiles (Dynamic, Standard or Auto depending on the backend / Movie / Music / Game / Call), three microphone modes (Single / Group / Surroundings), call noise reduction; one-key mic & camera toggles | Panel, tray, F7 / F8 |
-| System status | CPU temp/load/power, fan speed, battery temp & charge/discharge power, memory, GPU VRAM/temperature/utilization/power, network speed, plus customizable shortcut tiles on the Overview page | Overview page, tray hover |
-| HONOR services | Stop or restore HONOR PC Manager background services and QiAnXin protection (risky actions ask for confirmation) | Panel, tray |
-| Drivers & BIOS | Look up BIOS and driver updates in HONOR's official catalogue, download with verification; export/import third-party driver backups | Drivers and BIOS window |
-| Utilities & settings | Hardware compatibility self-test, Windows dark/light mode & per-theme wallpaper, 3-language UI, notification cards, always-on-top, Updates & About, Uninstall cleanup | Settings page, tray |
+| Battery & performance | Four charge limits (Off / Home 40–70% / Office 70–90% / Travel 95–100%), one-time 100% charge, battery health/cycle count via battery IOCTL and Windows battery report export, power on when lid opens; smart / performance / HUNTER modes; GPU mode (integrated / hybrid / discrete MUX, takes effect after a restart); fan noise mode; fan level (HNSDK); GPU overclock (HNSDK); CPU power and temperature limits (HNSDK through a staged helper); Windows power mode | Panel, command line |
+| Keyboard | Three backlight levels, auto-off timeout and schedule; F1–F12 hotkey mode (Fn lock); Windows key lock (Normal / Block standalone / Block all) and the Ctrl+Win toggle shortcut | Panel |
+| Display & eye care | Discovers all supported refresh rates (AC/battery auto-switch, skip fullscreen, or manual); Keep awake (prevent sleep with a timer); DDC/CI brightness sliders and sync for external monitors; three eye-comfort colour temperatures (system gamma curve) with HDR/automatic colour management detection | Panel |
+| Touch | Touchpad gestures (edge swipes for brightness/volume, two-finger panel gesture, corner presses to minimise or close windows, closing only the current tab in tabbed browsers such as Edge and Chrome); pressure sensitivity and vibration strength on older force pads; dedicated touchscreen toggle | Panel |
+| Audio | Vendor-based speaker profiles when a backend is detected (Nahimic / HONOR Histen with Awinic / standalone Awinic / DTS:X Ultra) and microphone pickup (Realtek / Senary / ForteMedia); call noise reduction appears only when a supported backend is detected | Panel |
+| System status & quick access | CPU temperature/load/power, fan speed, battery temperature and charge/discharge power, memory, GPU VRAM/temperature/utilization/power (NVML), network speed, and customisable quick-access tiles on the Overview page | Overview page |
+| HONOR services | Disable or restore HONOR PC Manager background services and QiAnXin protection (risky actions ask for confirmation) | Panel |
+| Drivers & BIOS | Look up BIOS/driver updates in HONOR's official catalogue, download with verification; export/import third-party driver backups | Drivers & BIOS page |
+| Utilities & settings | Hardware compatibility self-test, light/dark interface and Windows theme switch, wallpaper sync, three-language UI, always-on-top, start with Windows, application self-update, cleanup and uninstall | Settings page |
 
-A feature only appears when your model supports it (for example, a model without a pressure-sensitive touchpad hides vibration settings). **Charge limit, keyboard backlight, and high performance mode** are the exception: they are always shown, and on unsupported models the BIOS rejects the change with the reason logged.
+A feature appears only when the model or vendor backend supports it (for example, a model without a pressure-sensitive touchpad hides pressure and vibration, and audio cards are hidden when no backend is found). **Charge limit, keyboard backlight and performance modes** are the exception: they are always shown, and on unsupported models the BIOS rejects the change with the reason logged. Hardware hotkeys, camera/microphone mute and colour modes that have not been ported yet are also hidden; see [Known limitations](#known-limitations).
 
-**Open the panel** by left-clicking the tray icon or pressing **F10**. Use either shortcut again to close it. The panel slides up from the bottom at the centre or left, or opens as a movable, resizable window. The pin keeps it on top. Cards show the results of your changes. **Esc** exits tile editing or closes the panel when you are not editing.
+**Open the panel**: the app lives in the system tray. Left-click the tray icon to open the control panel; the close button hides the window back to the tray. Right-click for a menu with **Open panel** and **Quit**. The panel is a Tauri/WebView2 window with a sidebar for Overview, Battery & performance, Keyboard & touch, Display & eye care, Audio, HONOR services, Settings, and Drivers & BIOS. The title bar can switch the interface theme, toggle always-on-top and minimise. Cards show operation results, and risky actions open a confirmation dialog first. The interface supports Simplified Chinese, English and Russian, follows the system language by default, and offers light and dark themes.
 
-Right-click the tray icon for quick settings or hover over it for live readings. The interface supports Simplified Chinese, English and Russian and follows Windows by default.
-
-The Quick access card on the Overview page shows six tiles by default: battery protection, performance mode, refresh rate, eye comfort, keyboard backlight, and Windows theme. Click a tile's body to switch or cycle its setting, or click the arrow button in its top-right corner to open the corresponding settings page. Click **Edit** in the card's top-right corner to drag tiles to reorder them, click a tile to move, replace, or remove it, press `Esc` to leave edit mode, add tiles (candidates appear according to your hardware's support, up to 8 tiles), remove hidden unavailable tiles that still occupy slots, or restore the defaults in one click. Clicking the refresh rate tile switches rates immediately and does not change the saved AC / battery rules for automatic switching, so the next switch between AC and battery still follows the saved rule.
+The **Quick access** section on the Overview page defaults to six tiles: battery protection, performance mode, refresh rate, eye comfort, keyboard backlight and Windows light/dark mode. Click a tile to switch or cycle its setting, or use its arrow to open the corresponding page. Click **Edit** to add or remove tiles, move them with the left/right arrows, or restore the defaults; up to eight tiles are allowed, and `Esc` leaves edit mode. Switching refresh rate from the tile only changes the current rate and does not change the saved AC/battery rules for automatic switching, so the next power transition still follows the saved rule.
 
 ## Getting started
 
 ### System requirements
 
 - Windows 10 or 11 (x64)
+- Microsoft Edge WebView2 Runtime (usually included on Windows 11; install it on Windows 10 if missing)
 - An HONOR MagicBook laptop
-- HONOR PC Manager is **not** needed. If installed, uninstalling its main program is recommended (HONOR drivers can stay), otherwise both apps react to the function keys.
+- HONOR PC Manager is **not** needed. If installed, uninstalling its main program is recommended (HONOR drivers can stay), otherwise both apps compete for the same hardware controls.
 
 ### Install and run
 
 1. Download `HonorMagicBookHelper.exe` from the [latest release](https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/latest).
 2. Double-click it; an icon appears in the system tray.
-3. Left-click to open the control panel, right-click for the tray menu. **Start with Windows** is enabled by default on first launch and can be turned off in the menu or Settings.
+3. Left-click the tray icon to open the control panel, right-click for the tray menu. **Start with Windows** is enabled by default on first launch and can be turned off on the Settings page.
 
 ### SmartScreen and file verification
 
-Release binaries are built directly from public source by [GitHub Actions](.github/workflows/build.yml) without a commercial code-signing certificate, so Windows SmartScreen or antivirus tools may warn on first launch. You can verify the downloaded file's SHA-256 against the digest shown on the GitHub Releases page, or build it yourself via `.\build.ps1` (see [Developers and feedback](#developers-and-feedback)):
+Release binaries are built directly from public source by [GitHub Actions](.github/workflows/build.yml) without a commercial code-signing certificate, so Windows SmartScreen or antivirus tools may warn on first launch. You can verify the downloaded file's SHA-256 against the digest shown on the GitHub Releases page, or build it yourself from source (see [Developers and feedback](#developers-and-feedback)):
 
 ```powershell
 Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
@@ -80,40 +77,34 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 
 ### Administrator rights
 
-- **Everyday controls** such as refresh rate, touchpad gestures and call noise reduction work without administrator rights.
-- **Elevated operations** such as setting the charge limit may trigger a UAC prompt on first use. After approval, the app tries to register the **Honor MagicBook Helper Privileged Hardware** scheduled task. It uses that task for later operations and may prompt again if the task is unavailable or cannot start. Driver import and export each request elevation separately.
-- **Brightness gestures** use a one-time permission. Until granted, swiping along the left edge of the touchpad adjusts brightness in 3% steps without the Windows brightness indicator.
-
-The task uses the full path to the executable. Keep the app in a fixed folder where only you or an administrator can change the files. Moving or renaming the executable may require another UAC prompt to register the new path.
+- **Everyday controls** such as refresh rate, touchpad gestures, external DDC/CI brightness, eye comfort and Windows key lock work without administrator rights. Speaker and microphone backends also write in user mode when available and only escalate if the driver denies access.
+- **Elevated operations** such as setting the charge limit may trigger a UAC prompt on first use. After approval, the app tries to register the **Honor MagicBook Helper Privileged Hardware** scheduled task. Later operations prefer that task and may prompt again if it is unavailable or cannot start. Once the task has started, an unknown result is never retried with a second write. Driver import and export each request elevation separately.
+- **Task identity** is the full path to the executable. Keep the app in a fixed folder where only you or an administrator can change the files; moving or renaming it may require another UAC prompt to register the new path.
 
 ## Function keys
 
-| Key | Default action |
+The firmware `OemWMIEvent` event service has not been ported to this version, so F3, F7, F8, F10, YOYO, Fn+R, Fn+P, Fn+Space and similar function keys do not trigger actions in this app. The UI also hides hotkey remapping and the camera/microphone mute sections. Open the panel from the tray to change settings.
+
+Keyboard-related features that still work:
+
+| Feature | Description |
 | --- | --- |
-| **F3** | Turns the touchpad off or on |
-| **F7** | Mutes or unmutes the microphone and updates the key light on supported models |
-| **F8** | Turns the camera off or on (works mid-call; state survives reboot) |
-| **F10** | Opens or closes the control panel (taken over once HONOR PC Manager is uninstalled) |
-| **YOYO** | Opens or closes the control panel (HONOR's assistant key) |
-| **F12** | Region screenshot, same as Win+Shift+S |
-| **Fn+Space** | Cycles keyboard backlight (off / low / high) |
-| **Fn+R** | Switches display refresh rate |
-| **Fn+P** | Turns high performance mode on or off (requires AC power and ≥ 20% battery) |
-| **Ctrl+Win** | Toggles Windows key lock on release (disarms if a third key is pressed, e.g. virtual desktop shortcuts; toggleable on Keyboard page) |
+| **Fn lock** | Switch F1–F12 between media-key-first and function-key-first on the Keyboard & touch page |
+| **Windows key lock** | Normal / Block standalone / Block all; the **Ctrl+Win** toggle shortcut is enabled by default (fires on release and disarms if a third key is pressed, e.g. virtual desktop shortcuts; toggleable on the Keyboard page) |
+| **Touchpad gestures** | Edge swipes for brightness/volume, two-finger panel gesture, corner presses to minimise or close windows (only the current tab in Edge and Chrome) |
+| **Touchscreen switch** | Disable or re-enable the touchscreen on the Keyboard & touch page |
 
-Pressing a function key shows a notification card at the bottom of the screen. In exclusive fullscreen games the card switches to a lightweight translucent style. You can turn cards off in Settings. If your model lacks an indicator or the firmware cannot update it, leave cards on to confirm microphone and camera status.
-
-On the Keyboard page, assign **F7, F8, F10, F12, Fn+R and YOYO** to any of 23 actions or choose "None". Firmware handles the brightness, volume, backlight and touchpad keys directly. You can assign their actions to the keys listed above. After waking from sleep, the app restores backlight, touchpad, charge limit and refresh rate settings.
+Touchpad gestures are reported by the touchpad firmware and the app only performs the action. Edge swipes and corner presses require HONOR PC Manager's background services to be stopped so they do not conflict. At startup the app restores eye comfort, refresh-rate rules and GPU overclock from the saved preferences; a one-time full charge restores the previous charge limit after unplugging or a reboot.
 
 ## Drivers and BIOS
 
-Choose **Drivers** in the tray menu, or open **Settings → Drivers and BIOS** in the control panel, to view your BIOS version and driver list:
+Open the **Drivers & BIOS** page from the sidebar to view the BIOS version and driver list:
 
-- Looks up BIOS, driver, and software updates for your model in HONOR's official catalogue: green means up to date, red means an update is available, grey means the installed version could not be read.
-- Click a version number to download. Only official HONOR domains are accepted; SHA-256 is verified when provided by the server, and every downloaded `.exe` has its digital signature checked.
-- **Nothing is installed automatically.** You decide whether to run any downloaded file.
-- Export third-party system drivers to a zip backup and reinstall from a zip or `.inf` file (each operation requires one UAC confirmation).
-- Updates for the app itself live in **Settings → About**; opening the driver window only checks once whether a newer app version exists.
+- Looks up BIOS, driver and software updates for this machine in HONOR's official update platform and support site: green means up to date, red means an update is available, grey means the installed version could not be determined.
+- Click **Download** to fetch an update. Only official HONOR domains are accepted; SHA-256 is verified when the server provides it, and archives are extracted safely and their `.exe` files have their digital signatures checked.
+- **Nothing is installed automatically.** You decide whether to run any downloaded installer.
+- Export third-party system drivers to a zip backup, or restore them from a zip or `.inf` file. Export and import each require one UAC confirmation and run `pnputil`.
+- Updates for the app itself live in **Settings → About & updates**; the Drivers & BIOS page does not update the application.
 
 ## Network and privacy
 
@@ -121,11 +112,11 @@ The app has no telemetry and never sends serial numbers or unique device IDs. Ev
 
 | When | Connects to | Why |
 | --- | --- | --- |
-| 2 minutes after start, then every 6 hours; on clicking **Check for updates** or opening the driver window | GitHub Releases | Checks for a new version of the app and downloads the update; requests go through the system proxy when one is configured and fall back to a direct connection when it cannot carry them |
-| When the driver window opens | HONOR update platform `update.platform.hihonorcloud.com`, `update.hihonorcdn.com`, and official support site `selfservice-{ap,eu,cn}.honor.com` | Sends model name, region code, installed driver/BIOS versions, language, and OS version to look up updates |
-| When you click download or update | The addresses above | Downloads the file |
+| When you click **Check for updates** or **Install update** on the Settings page | GitHub Releases | Checks for a new app version and downloads the update; uses the system proxy when configured and falls back to a direct connection if the proxy cannot carry the request |
+| When you open the Drivers & BIOS page and refresh or check for updates | HONOR update platform `update.platform.hihonorcloud.com`, `update.hihonorcdn.com`, and support sites `selfservice-{ap,eu,cn}.honor.com` | Sends model name, region code, installed driver/BIOS versions, language and OS version to look up updates |
+| When you click Download for a driver | The addresses above and official HONOR download domains | Downloads the file |
 
-**Self-updates**: When a new version is available, a red dot appears on the tray icon and **Update to …** appears in the menu and panel top bar. Downloaded updates are verified (size, SHA-256, version metadata) before replacing the exe and restarting; any failure restores the previous version.
+**Self-updates**: **Settings → About & updates** shows an update button when a newer version is found. The downloaded file is checked for size and SHA-256, and the current exe is backed up as `.old` before replacement. A failed replacement restores the previous file; when the target folder needs elevation, the UAC PowerShell fallback performs the replacement before the new version starts.
 
 ## FAQ
 
@@ -135,7 +126,7 @@ The app has no telemetry and never sends serial numbers or unique device IDs. Ev
 
 No. Uninstalling its main program and background services is recommended (keep only the HONOR drivers). Running both causes conflicts over the same hardware controls, which can break function keys or LED states. After uninstalling, HUNTER mode, GPU mode and fan noise mode can be switched in this app's Battery & performance page when the model supports them; if the firmware rejects the write, use PC Manager instead.
 
-If you do not want to uninstall it yet, try **HONOR services → Disable HONOR services** in the tray menu first. Switch PC Manager back to normal mode beforehand—see the next question.
+If you do not want to uninstall it yet, try disabling its services on the **HONOR services** page first. Switch PC Manager back to normal mode beforehand—see the next question.
 </details>
 
 <details>
@@ -152,10 +143,10 @@ Two common reasons:
 </details>
 
 <details>
-<summary><b>Why are some menu items missing?</b></summary>
+<summary><b>Why are some cards or switches missing?</b></summary>
 <br>
 
-Your model does not support those features, so the app hides them. Charge limit, keyboard backlight, and high performance mode are the exception: they always appear, and unsupported operations fail with the reason written to the log.
+Your model or audio backend does not support the feature, or it has not been ported to the Rust version yet, so the UI hides it. Charge limit, keyboard backlight and performance modes always appear, and unsupported operations fail with the reason written to the log. See [Known limitations](#known-limitations) for features not ported yet.
 </details>
 
 <details>
@@ -169,28 +160,21 @@ Open the log from the Settings page (`%LocalAppData%\HonorMagicBookHelper\HonorM
 <summary><b>Why does exporting the battery report say the Diagnostic Policy Service is disabled?</b></summary>
 <br>
 
-Windows battery reports require the **Diagnostic Policy Service**, which some system optimizers disable. Click **Enable DPS and retry** under the export button on the Battery page to enable only that service and retry, or set it to Automatic and start it manually in `services.msc`.
+Windows battery reports require the **Diagnostic Policy Service**, which some system optimizers disable. Run `HonorMagicBookHelper.exe --enable-diagnostic-policy` from an elevated terminal to enable only that service, or set it to Automatic and start it manually in `services.msc`.
 </details>
 
 <details>
-<summary><b>What if a function key does nothing?</b></summary>
+<summary><b>Why do F10, F7, F8 and other function keys do nothing?</b></summary>
 <br>
 
-First verify that HONOR PC Manager is uninstalled or its services are disabled. If the key still does nothing, check the log for `Unhandled HONOR WMI event 0x…` and [open an issue](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues) with that line and your laptop model.
-</details>
-
-<details>
-<summary><b>Why does F8 say the camera is off while it still works?</b></summary>
-<br>
-
-Your model's camera may not support this toggle mechanism. Please open an issue with your laptop model and the camera's device ID from Device Manager.
+The firmware `OemWMIEvent` event service has not been ported to this version, so those keys are not intercepted; open the panel from the tray instead. Fn lock (F1–F12 mode) and Windows key lock are unaffected and remain on the Keyboard & touch page.
 </details>
 
 <details>
 <summary><b>Why do corner presses or the two-finger swipe not open the panel?</b></summary>
 <br>
 
-Those touchpad gestures require HONOR PC Manager's background services to be stopped so they do not conflict. Uninstall PC Manager or disable HONOR services from the tray menu.
+Those touchpad gestures require HONOR PC Manager's background services to be stopped so they do not conflict. Uninstall PC Manager or disable its services on the **HONOR services** page.
 </details>
 
 <details>
@@ -203,27 +187,27 @@ Check whether a firewall blocks `hihonorcloud.com`, `hihonorcdn.com`, `hihonor.c
 ## Uninstall
 
 1. If you want the battery to charge to 100% again, set **Charge limit** to **Off** first (the limit is stored in hardware and persists after deleting the app).
-2. Open **Settings → Uninstall** and select **Clean up and exit**. After confirmation, the app performs the administrative cleanup below, removes its autostart entry, local settings and cache, then exits.
+2. In the control panel, open **Settings → Cleanup & exit** and click **Clean up and exit**. After confirmation, the app removes the scheduled task through the privileged task, then removes its autostart entry, the current user's registry settings and `%LocalAppData%\HonorMagicBookHelper`, and exits.
 3. Delete `HonorMagicBookHelper.exe`.
 
-For **administrative cleanup** alone, run `HonorMagicBookHelper.exe --uninstall-privileged-tasks` from an elevated terminal. It removes the scheduled task, revokes the current user's ACPI-WMI and camera registry permissions, and cleans up temporary driver transfer files. If the recorded touchscreen controller is disabled, the app tries to re-enable it before removing the record. Running the command alone preserves autostart and user settings. Both cleanup methods leave the BIOS/EC charge limit unchanged.
+To remove only the **privileged task**, run `HonorMagicBookHelper.exe --uninstall-privileged-tasks` from an elevated terminal. It removes `Honor MagicBook Helper Privileged Hardware` and legacy task names while preserving autostart and user settings. Both methods leave the BIOS/EC charge limit unchanged.
 
 ## Known limitations
 
 - **Limited tested models**: Tested in full only on HONOR MagicBook Pro 14 2026 (`ZQC-P`, BIOS 1.12); feature support on other models depends on BIOS.
-- **HUNTER mode**: on supported models (for example the WIN H7 / NWB2-G) smart / high / HUNTER can be switched from the Battery & performance page, the overview tile or the tray menu; if the firmware rejects the write the status line reports the failure and it is logged. Fn+P still toggles only between smart and high.
+- **Hardware hotkeys, camera and microphone mute**: the firmware `OemWMIEvent` service has not been ported, so F3/F7/F8/F10/YOYO/Fn+P/Fn+R and similar keys do nothing in this app; hotkey remapping and camera/microphone mute sections are hidden. Fn lock, touchpad gestures and Windows key lock still work.
+- **Colour modes, screen modes and natural light**: the 3D LUT (IGCL / AMD LUT) colour pipeline and display modes (e-book / comfort display) have not been ported, and their cards are hidden; eye comfort keeps only the three-temperature gamma curve. Eye comfort has no effect while HDR or Windows automatic colour management is on, and the page shows the active state.
+- **Power-mode auto-switch and alerts**: Windows power-mode auto-switching and low-battery/low-power-charger notification cards are not wired to background triggers yet; the UI stores the preferences, but this version does not switch automatically or show notifications.
+- **Screen care & AI defocus eye protection not included**: the first is not shown by PC Manager on the tested model; the second requires a permanent full-screen background process, which goes against this app's no-background-service design.
 - **TurboX software layer**: Disabling PC Manager keeps BIOS/EC and Intel IPF/DTT active, but stops PC Manager's software-layer power policies—see [FAQ](#faq).
-- **Eye comfort with HDR**: Eye comfort has no effect while HDR or Windows automatic colour management is on; the page shows the active state. On AMD GPUs, eye comfort tries driver white-point adjustment first (pending live verification on AMD Ryzen hardware) and falls back to the standard gamma curve if unsupported.
-- **E-book, comfort display & colour modes**: Require Intel graphics; e-book mode and comfort display are mutually exclusive. Colour modes use HONOR factory calibration files when present, falling back to approximate calculation from the screen's ICC profile, and are hidden if neither exists (you can try restoring the factory profile from BIOS on the Eye comfort page). Switching colour profiles in Windows Settings does not change the picture—use the Display & colour page.
-- **Screen care & AI defocus eye protection not included**: The first is not shown by PC Manager on the tested model; the second requires a permanent full-screen background process, which goes against this app's no-background-service design.
-- **Audio limits**: Speaker profiles support Nahimic, HONOR Histen (paired with Awinic), standalone Awinic, and DTS:X Ultra (`DtsApo4Service` local RPC, pending live verification; Dynamic is shown as Standard on Histen / Awinic and Auto on DTS), and may require restarting playback in some players to take effect; microphone modes support Realtek, Senary (Elevoc local RPC / native `IPropertyStore`), and ForteMedia (`FMAPOService` local RPC); call noise reduction (downlink playback) supports Realtek COM and Senary Elevoc local RPC (pending live verification on Senary), and unsupported models hide these controls automatically.
+- **Audio limits**: speaker profiles support Nahimic, HONOR Histen (paired with Awinic), standalone Awinic, and DTS:X Ultra (`DtsApo4Service` local RPC), and may require restarting playback in some players to take effect; microphone pickup supports Realtek, Senary (Elevoc local RPC / native `IPropertyStore`), and ForteMedia (`FMAPOService` local RPC); call noise reduction appears only when a supported backend is detected, and some backends still need wider hardware verification. Unsupported models hide these cards automatically.
 - **GPU mode**: shown only on HONOR dual-graphics models that expose `\\.\MNDevice`; the write stores the target for the next boot (the current boot mode stays unchanged until a restart). The interface is called through a helper staged under a `HnPerfPowerNexus.exe` path (a link/copy of this executable in the local data directory). Some display and eye-care features may be unavailable in integrated/hybrid mode.
 - **Fan noise mode**: the firmware command has no verified read counterpart, so the choice is kept locally; some models may reject the command.
 - **Fan level**: uses HONOR HNSDK smart fan levels (`HNSDK_AdjustSmartFan`); the level count and default come from the installed SDK and HunterCamp configuration. Shown only when the SDK reports fan-level support, and the choice is saved in the app settings.
 - **GPU overclock**: shown only when HONOR HunterCamp's `HNSDK.dll` is installed; core 0–200 MHz and memory 0–400 MHz are adjustable, defaults are read from the installed `HunterCampCustomMode.xml` (usually +150 / +300 MHz), and writes go through the privileged task; offsets reset on reboot or driver reset and are re-applied at startup.
 - **CPU power limits**: adjusts CPU long/short-term power (PL1/PL2), PL2 hold time (Tau) and temperature limit (TCC) through HONOR HNSDK, with ranges and defaults read from the installed `HunterCampCustomMode.xml`. HNSDK looks for `OS2SOCService.dll` beside the running executable, so the app stages a helper copy plus the system-installed DLL under LocalAppData and runs the write there; no third-party file is bundled. Shown only when the HNSDK exports and the installed DLL are present. The SDK status reports the write result; actual power remains subject to firmware thermal and supply policies.
-- **Power limits (GPU side)**: Dynamic Boost, TGP, GPU temperature limit and total CPU power target use the custom-mode WMI command `0x1703`; the WIN H7 / NWB2-G BIOS rejects that command with error 238, so this machine shows only the CPU limits. Models whose SDK supports custom mode show the full ten-field `HNSDK_SetBasicOptimizeItems` card instead.
-- **Touchpad**: the 2026 generation (`VID_347D`, e.g. `BLTP785` on the WIN H7) is detected and exposes the edge gesture settings; press sensitivity and vibration are not available for it yet. Older Goodix force pads keep all options.
+- **Power limits (GPU side)**: Dynamic Boost, TGP, GPU temperature limit and total CPU power target use the custom-mode WMI command `0x1703`; the WIN H7 / NWB2-G BIOS rejects that command with error 238, so this machine shows only the CPU limits. Models whose SDK supports custom mode can use all ten `HNSDK_SetBasicOptimizeItems` fields through `--set-performance-tuning`.
+- **Touchpad**: the 2026 generation (`VID_347D`, e.g. `BLTP785` on the WIN H7) is detected and exposes the edge gesture settings; press sensitivity and vibration are not applicable to it. Older Goodix force pads keep all options.
 - **Windows key lock scope**: The low-level keyboard hook runs in the unprivileged tray process (no kernel driver or resident elevated service), so Windows bypasses it while Task Manager or an elevated window has focus. `Fn + Win` emits no separate firmware event, so the built-in shortcut uses `Ctrl + Win`.
 
 ## Advanced
@@ -234,22 +218,19 @@ For **administrative cleanup** alone, run `HonorMagicBookHelper.exe --uninstall-
 
 | What | Where |
 | --- | --- |
-| Settings & preferences | `HKCU\Software\HonorMagicBookHelper` |
+| Settings & preferences (compatible with older versions) | `HKCU\Software\HonorMagicBookHelper` |
 | Start with Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` → `HonorMagicBookHelper` |
-| Camera switch state & permission grant | `HKLM\SOFTWARE\HONOR\ASvidDMFT\Settings` (including `CameraStatus`) |
-| Direct hotkey WMI permission grant | `HKLM\SYSTEM\CurrentControlSet\Control\WMI\Security\abbc0f5b-8ea1-11d1-a000-c90629100000` |
 | Stored touchscreen controller ID | `HKLM\SOFTWARE\HonorMagicBookHelper` (`TouchscreenControllerId`) |
-| Log (up to 1 MB, 3 old logs kept) | `%LocalAppData%\HonorMagicBookHelper\HonorMagicBookHelper.log` |
+| Log (up to 1 MB, one old log kept) | `%LocalAppData%\HonorMagicBookHelper\HonorMagicBookHelper.log` |
 | Battery report (overwritten each export) | `%LocalAppData%\HonorMagicBookHelper\battery-report.html` |
-| Hardware self-test report (sanitized text) | `%LocalAppData%\HonorMagicBookHelper\hardware-self-test.txt` |
-| Colour pipeline recovery markers & backup | `%LocalAppData%\HonorMagicBookHelper\` (`pixel-transformation.bin`, `onedlut-active.flag`, `icc-profile.txt`, `amd-adl-whitepoint.bin`) |
-| Driver transfer results and lock file | `driver-transfer-{runId}.json`, `driver-transfer.json` and `driver-transfer.lock` in `%ProgramData%\HonorMagicBookHelper\` |
-| Driver staging folder | `%ProgramData%\HonorMagicBookHelper\Staging\`. Cleanup also removes the legacy folder `%Temp%\HonorMagicBookHelper\` |
+| Hardware self-test report | `%LocalAppData%\HonorMagicBookHelper\hardware-self-test.txt` |
+| Driver transfer results | `%ProgramData%\HonorMagicBookHelper\driver-transfer-{runId}.json`, `driver-transfer.json` |
+| Driver staging folder | `%ProgramData%\HonorMagicBookHelper\Staging\` |
 | PC Manager call noise reduction state | `HKCU\SOFTWARE\HONOR\PCManager\SmartAudio\CallNoiseStatus`, updated only when the subkey already exists and a manual change succeeds |
 | Temporary downloads (auto-cleaned) | `%LocalAppData%\HonorMagicBookHelper\DriverUpdates`, `…\AppUpdates` |
 | Scheduled task | Task Scheduler → `Honor MagicBook Helper Privileged Hardware` |
 
-The charge limit, backlight timeout, and F1–F12 hotkey mode live in hardware; the app also stores your preferences in `HKCU\Software\HonorMagicBookHelper` to restore them after wake-up if firmware resets them.
+The charge limit, backlight timeout, and F1–F12 hotkey mode live in hardware; eye comfort, refresh-rate rules and GPU overclock are restored from saved preferences at startup. The app also stores preferences in `HKCU\Software\HonorMagicBookHelper` so they survive upgrades and startup restores.
 
 </details>
 
@@ -266,39 +247,43 @@ For scripted use, run the following commands from an elevated terminal. The `--s
 | `--set-keyboard-backlight <Off\|Low\|High>` | Sets the backlight level |
 | `--set-keyboard-backlight-timeout <seconds>` | Accepts whole seconds from 0 to 65535. `0` keeps the backlight on. Values above 300 are capped at 300 seconds |
 | `--set-fn-lock <Multimedia\|FunctionKeys>` | Switches F1–F12 hotkey mode |
-| `--set-power-unlock <true\|false\|Smart\|Performance\|Hunter>` | Sets the performance mode and saves the manual preference (legacy `true` / `false` map to high / smart) |
+| `--set-power-unlock <true\|false\|Smart\|Performance\|Hunter>` | Sets the performance mode and saves the manual preference (legacy `true` / `false` map to performance / smart) |
 | `--set-noise-mode <Quiet\|Standard\|Noisy>` | Sets the fan noise mode |
-| `--set-fan-level <level>` | Sets the HNSDK smart fan level (range from the installed SDK, usually 0–4) |
+| `--set-fan-level <level>` | Sets the HNSDK smart fan level (range from the installed SDK, usually 0–4; 0 is Auto) |
 | `--set-gpu-overclock <core,memory>` | Sets the GPU overclock offsets in MHz (core 0–200, memory 0–400; `0,0` restores stock) |
 | `--set-cpu-power-limits <PL1,PL2,Tau,TCC>` | Sets the CPU power and temperature limits (ranges come from the installed HunterCamp configuration) |
 | `--set-performance-tuning <10 values>` | Custom-mode models only: comma-separated power/temperature limits in HNSDK order |
 | `--set-lid-open-power-on <true\|false>` | Turns power on when lid opens on or off |
-| `--set-camera-off <true\|false>` | `true` turns the camera off, `false` turns it on |
 | `--set-touchscreen-off <true\|false>` | `true` disables the touchscreen, `false` enables it |
+| `--enable-diagnostic-policy` | Enables the Windows Diagnostic Policy Service to repair battery report export |
 | `--install-privileged-tasks` | Registers the privileged scheduled task for the current executable path |
-| `--uninstall-privileged-tasks` | Runs [administrative cleanup](#uninstall), including an attempt to re-enable a disabled touchscreen if recorded |
+| `--uninstall-privileged-tasks` | Removes the privileged scheduled task (including legacy task names) |
 | `--export-drivers <archive.zip>` | Exports third-party drivers |
 | `--import-drivers <archive.zip\|folder\|file.inf>` | Imports and installs drivers |
 
-For these commands, `0` means success, `1` means failure and `2` indicates invalid arguments or incomplete cleanup.
+For these commands, `0` means success, `1` means failure and `2` indicates invalid arguments or failed cleanup; `--remove-privileged-task` returns `3` while another hardware command is still active.
 
 The app uses the following arguments internally.
 
-`--set-honor-services`, `--set-honor-security-sdk`, `--set-audio-profile`, `--set-microphone-scene`, `--set-bios-color-profile`, `--apply-*`, `--grant-*`, `--read-sensors`, `--write-battery-report`, `--enable-diagnostic-policy`, `--remove-privileged-task`, `--run-pending-hardware-command`, `--restart-after`
+`--set-honor-services`, `--set-honor-security-sdk`, `--set-audio-profile`, `--set-microphone-scene`, `--apply-*`, `--read-sensors`, `--write-battery-report`, `--enable-diagnostic-policy`, `--remove-privileged-task`, `--run-pending-hardware-command`, `--gpu-mode-helper`, `--cpu-power-limits-helper`, `--restart-after`
 
 </details>
 
 ## Developers and feedback
 
-Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). From the repository root, run:
+You need a Rust toolchain and PowerShell 7. The Windows GNU toolchain needs WinLibs MinGW on `PATH` (`build.ps1` tries to add `~/.cargo/bin` and `~/.winlibs/mingw64/bin`); an MSVC toolchain with Visual Studio Build Tools also works. The UI is static HTML/CSS/JS under `ui/`, embedded in the exe by Tauri v2; Node.js, npm and a frontend build step are not required.
+
+From the repository root, run:
 
 ```powershell
 .\build.ps1
 ```
 
-The output binary is `dist\HonorMagicBookHelper.exe`. Run `.\verify.ps1` to execute automated checks.
+The output binary is `dist\HonorMagicBookHelper.exe`. Alternatively run `cargo build --release -p honor-app`, which produces `target\release\HonorMagicBookHelper.exe`. The Windows GNU toolchain also emits `WebView2Loader.dll` next to the executable (`build.ps1` copies it to `dist\`), so keep both files together when running or deploying GNU builds; MSVC builds link that loader statically and produce a single exe for release. Run `.\verify.ps1` to execute `cargo test --workspace` plus script checks for version consistency, static UI assets and privileged-task/CLI contracts.
 
-- **Model compatibility & issues**: [Issues](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues) and Pull Requests are welcome. When reporting compatibility on another MagicBook model, please run the **hardware compatibility self-test** in Settings and attach the sanitized report.
+The workspace is split into `honor-core` (Windows-free protocol, settings and state), `honor-platform` (Win32/WMI, privileged task and sensors), `honor-devices` (display, touch, hooks and wallpaper), `honor-audio` (audio backends), `honor-net` (self-update and driver catalogue) and `honor-app` (Tauri backend, tray and UI host).
+
+- **Model compatibility & issues**: [Issues](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues) and Pull Requests are welcome. When reporting compatibility on another MagicBook model, please run the **hardware compatibility self-test** on the Settings page and attach the report.
 - Code conventions, architecture rules, and commit workflow: [`AGENTS.md`](AGENTS.md) (in Chinese).
 - Version history: [`RELEASE_NOTES.md`](RELEASE_NOTES.md).
 

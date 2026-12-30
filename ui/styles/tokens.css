@@ -1,0 +1,92 @@
+/* Design tokens — dark inspired by Clash Verge Rev, light inspired by GNOME Resources. */
+:root {
+  --font: "Segoe UI Variable Display", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --t-fast: 160ms;
+  --t-med: 220ms;
+  --radius-card: 18px;
+  --radius-ctl: 12px;
+}
+
+:root, [data-theme="dark"] {
+  color-scheme: dark;
+  --page: #080b12;
+  --page-glow: rgba(64, 132, 255, .17);
+  --win: #151b26;
+  --side: #111722;
+  --card: #1c2534;
+  --card-2: #232e40;
+  --border: #2c394e;
+  --border-soft: #242f41;
+  --text: #eef3fa;
+  --text-2: #a6b3c8;
+  --text-3: #8592a8;
+  --accent: #4c8dff;
+  --accent-soft: rgba(76, 141, 255, .16);
+  --blue: #4c8dff;
+  --cyan: #3ec6f6;
+  --green: #35d39d;
+  --orange: #f7a93b;
+  --pink: #f472b6;
+  --purple: #a78bfa;
+  --red: #fb7185;
+  --teal: #2dd4bf;
+  --seg-bg: #101725;
+  --seg-on: linear-gradient(135deg, #4889fc, #3270e2);
+  --seg-on-fg: #ffffff;
+  --seg-on-shadow: 0 6px 14px -6px rgba(59, 130, 246, .9);
+  --track: #39465e;
+  --sw-off: #3a475e;
+  --card-sheen: linear-gradient(180deg, rgba(255, 255, 255, .05), rgba(255, 255, 255, 0) 44%);
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, .035) inset, 0 14px 30px -22px rgba(0, 0, 0, .8);
+  --win-shadow: 0 54px 110px -34px rgba(0, 0, 0, .8), 0 0 0 1px rgba(255, 255, 255, .07), 0 0 90px -24px rgba(60, 130, 255, .28);
+  --nav-hover: rgba(255, 255, 255, .055);
+  --nav-active: linear-gradient(135deg, #3f80f5, #3168dc);
+  --nav-active-fg: #ffffff;
+  --nav-active-shadow: 0 10px 22px -10px rgba(50, 110, 230, .95);
+  --badge-bg: rgba(255, 255, 255, .07);
+  --glass: rgba(21, 28, 40, .86);
+  --backdrop: rgba(4, 8, 16, .58);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --page: #e9eef5;
+  --page-glow: rgba(255, 255, 255, .95);
+  --win: #f8f9fc;
+  --side: #eef2f7;
+  --card: #ffffff;
+  --card-2: #f1f4f9;
+  --border: #dfe5ef;
+  --border-soft: #e8ecf4;
+  --text: #16202f;
+  --text-2: #556176;
+  --text-3: #647086;
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, .1);
+  --blue: #3b82f6;
+  --cyan: #0ea5e9;
+  --green: #10b981;
+  --orange: #f59e0b;
+  --pink: #ec4899;
+  --purple: #8b5cf6;
+  --red: #ef4444;
+  --teal: #14b8a6;
+  --seg-bg: #e9eef5;
+  --seg-on: #ffffff;
+  --seg-on-fg: var(--accent);
+  --seg-on-shadow: 0 2px 6px rgba(16, 24, 40, .12), 0 0 0 1px rgba(16, 24, 40, .04);
+  --track: #d7deea;
+  --sw-off: #ccd5e2;
+  --card-sheen: linear-gradient(180deg, #ffffff, #ffffff);
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, .04), 0 10px 22px -18px rgba(16, 24, 40, .22);
+  --win-shadow: 0 48px 96px -36px rgba(30, 50, 90, .42), 0 0 0 1px rgba(16, 24, 40, .07), 0 0 80px -26px rgba(90, 130, 200, .3);
+  --nav-hover: rgba(255, 255, 255, .75);
+  --nav-active: #ffffff;
+  --nav-active-fg: var(--text);
+  --nav-active-shadow: 0 2px 4px rgba(16, 24, 40, .05), 0 8px 18px -12px rgba(16, 24, 40, .22);
+  --badge-bg: #eef2f8;
+  --glass: rgba(250, 251, 254, .9);
+  --backdrop: rgba(20, 30, 48, .34);
+}

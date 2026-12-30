@@ -2,7 +2,9 @@
 
 Added:
 
-- **Three-state performance mode**: performance mode is no longer a two-state switch. Smart / High / HUNTER (狂战) can now be selected from the Battery & performance page, the tray menu and the overview tile (cycling Smart -> High -> HUNTER -> Smart), backed by the same `0x0F04` command with the mode byte 0 / 1 / 3. The battery page lists all three modes; the old `--set-power-unlock true/false` CLI values keep working (true = High, false = Smart) and `Smart|Performance|Hunter` are accepted as well. Fn+P still toggles only between Smart and High.
+- **Rust + Tauri v2 rewrite**: the application is now a Rust 2024 workspace (`honor-core`, `honor-platform`, `honor-devices`, `honor-audio`, `honor-net`, `honor-app`) with a Tauri v2 backend and a static HTML/CSS/JS frontend embedded in the exe (MSVC release builds are a single exe; GNU builds also ship `WebView2Loader.dll` beside it). No .NET runtime, Node.js or npm build step is required. The privileged task name and command-slot protocol, registry settings, CLI flags and data paths stay compatible with existing installs; the panel uses the system WebView2 runtime.
+- **Redesigned eight-page interface**: sidebar navigation covers Overview, Battery & performance, Keyboard & touch, Display & eye care, Audio, HONOR services, Settings and Drivers & BIOS, with Chinese, English and Russian, GNOME Resources-inspired light and Clash Verge-inspired dark themes, customisable quick-access tiles, confirmation dialogs, DDC/CI brightness controls and inline operation status.
+- **Three-state performance mode**: performance mode is no longer a two-state switch. Smart / High / HUNTER (狂战) can now be selected from the Battery & performance page and the overview tile (cycling Smart -> High -> HUNTER -> Smart), backed by the same `0x0F04` command with the mode byte 0 / 1 / 3. The battery page lists all three modes; the old `--set-power-unlock true/false` CLI values keep working (true = High, false = Smart) and `Smart|Performance|Hunter` are accepted as well. Fn+P still toggles only between Smart and High.
 - **GPU mode switching (integrated / hybrid / discrete direct)**: on HONOR dual-graphics models exposing `\\.\MNDevice` the Battery & performance page offers integrated, hybrid and discrete (MUX) modes. The interface is driven through a helper staged as `HnPerfPowerNexus.exe` so the driver's image-path check passes; the target applies after a restart, and the pending target is shown until then.
 - **Fan noise mode**: quiet / standard / noisy fan noise levels through the firmware `0x0C07` command, with `--set-noise-mode <Quiet|Standard|Noisy>` for scripts.
 - **Fan level**: HNSDK smart fan levels (`HNSDK_AdjustSmartFan`) with the numeric range and default read from the installed SDK and HunterCamp configuration (`--set-fan-level <level>`); the card appears only when the SDK reports fan-level support.
@@ -13,6 +15,7 @@ Added:
 
 Changed:
 
+- **Port scope**: the firmware `OemWMIEvent` hotkey/camera/microphone-mute service and the 3D LUT (`IGCL`/AMD LUT) colour, screen-mode and natural-light pipelines are not part of the Rust rewrite yet, so those UI sections are hidden; battery-report Diagnostic Policy Service repair is available through `--enable-diagnostic-policy`. Application self-update now runs from Settings through GitHub Releases with SHA-256 verification, an `.old` backup and a UAC fallback.
 - `--set-power-unlock` also accepts the new mode names; new HNSDK controls are available as `--set-fan-level`, `--set-gpu-overclock`, `--set-cpu-power-limits` and `--set-performance-tuning`; the README (zh/en/ru) documents the new controls and limits.
 
 ## Honor MagicBook Helper 3.2.0

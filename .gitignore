@@ -1,7 +1,7 @@
 bin/
 obj/
 dist/
-
+target/
 .dotnet-sdk/
 
 # Local verification output (screenshots, probes); never committed.
@@ -28,3 +28,6 @@ reverse_work/
 
 # Local control-panel implementation notes / design memory; kept on disk, never committed.
 docs/
+
+# Tauri generated schemas
+crates/honor-app/gen/
