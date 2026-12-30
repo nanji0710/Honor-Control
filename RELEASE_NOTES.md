@@ -1,14 +1,16 @@
-## Unreleased
+## Honor MagicBook Helper 3.2.5
 
 Added:
 
-- **Sanitized CPU summary and template catalog hint** in the hardware compatibility self-test to help distinguish sibling AMD/Intel SKUs such as `BRN-H56` (R5) and `BRN-H76` (R7).
+- Hardware self-test reports now include a sanitized CPU summary and a driver catalog hint to help diagnose model matching issues.
 
 Fixed:
 
-- **Driver updates on `BRN-HXXB` / `BRN-H56` and unmatched models**: distinguished clean platform rejections and unmatched or ambiguous support-catalog entries from network timeouts (preventing misleading "server did not respond" messages), added CPU-tier-gated fallback matching for `XX`-placeholder chassis codes (such as `BRN-HXXB` with Ryzen 5 matching `OFFE00325659` without crossing to `BRN-H76`), deduplicated duplicate `lv3` offering codes before ambiguity checks, skipped software-download category `630`, split AMD chipset sub-packages (`AMDI2C`, `AMDPEP`, `AMDPPM`, `AMDPSP`, `AMDSMBus`, `AMDGPIO`, `AMDPMF`) and `HonorCamera` away from generic Intel chipset/camera entries, kept synthetic support-only IDs out of update-platform requests, and selected the matching camera branch or newest release date so older higher-numbered drivers do not shadow newer ones.
-- **High performance mode on non-Balanced power plans**: stopped reporting `Could not apply the power mode` when Windows uses a non-Balanced scheme (such as Honor Performance) or lacks overlay support, treating the optional Windows overlay sync as skipped instead of failed (including when the plan changes between check and write).
-- The control panel no longer reapplies the scrollbar theme when switching between pages, preventing the scrollbar from flashing.
+- Driver checks on the MagicBook X 16 2024 (BRN-H56, Ryzen 5) now use the processor family and tier to match the correct catalog when the firmware reports BRN-HXXB. This keeps Ryzen 5 and Ryzen 7 packages separate. See [#3](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues/3).
+- Driver checks now distinguish an unmatched model or a rejected request from a server timeout.
+- AMD chipset components and HONOR camera drivers are checked separately. Camera updates now account for the installed driver branch and release date.
+- High performance mode no longer reports a failure when the active Windows power plan, such as HONOR Performance, does not support Windows power mode adjustments.
+- Switching control panel pages no longer causes the scrollbar to flash.
 
 ## Honor MagicBook Helper 3.2.0
 
