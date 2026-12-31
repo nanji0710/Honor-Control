@@ -327,7 +327,7 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "honor-app"
-version = "3.3.2"
+version = "3.3.3"
 dependencies = [
  "honor-audio",
  "honor-core",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "honor-audio"
-version = "3.3.2"
+version = "3.3.3"
 dependencies = [
  "honor-core",
  "serde",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "honor-core"
-version = "3.3.2"
+version = "3.3.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "honor-devices"
-version = "3.3.2"
+version = "3.3.3"
 dependencies = [
  "honor-core",
  "serde",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "honor-net"
-version = "3.3.2"
+version = "3.3.3"
 dependencies = [
  "reqwest",
  "serde",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "honor-platform"
-version = "3.3.2"
+version = "3.3.3"
 dependencies = [
  "honor-core",
  "serde",

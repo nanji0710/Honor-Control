@@ -24,7 +24,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, UpdateWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, UpdateWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
@@ -157,6 +157,7 @@ struct Inner {
     drafts: Drafts,
     confirm: Option<PendingConfirm>,
     slider_drag: Option<SliderDrag>,
+    pending_menu: Option<(Action, Rect)>,
     mouse: (f32, f32),
     hover_hit: Option<usize>,
     frame: Option<Frame>,
@@ -184,6 +185,7 @@ impl Inner {
             drafts: Drafts::default(),
             confirm: None,
             slider_drag: None,
+            pending_menu: None,
             mouse: (0.0, 0.0),
             hover_hit: None,
             frame: None,
@@ -1584,8 +1586,8 @@ unsafe extern "system" fn panel_wnd_proc(
             if let Some(app) = app() {
                 let scale = app.inner.lock().map(|i| i.scale).unwrap_or(1.0);
                 let (x, y) = lparam_to_logical(lparam, scale);
-                let started_slider = handle_click(&app, x, y);
-                if started_slider {
+                let capture = handle_click(&app, x, y);
+                if capture {
                     unsafe {
                         SetCapture(hwnd);
                     }
@@ -1595,8 +1597,34 @@ unsafe extern "system" fn panel_wnd_proc(
         }
         WM_LBUTTONUP => {
             if let Some(app) = app() {
+                let scale = app.inner.lock().map(|i| i.scale).unwrap_or(1.0);
+                let (x, y) = lparam_to_logical(lparam, scale);
+                // Menus must open after the button-up; opening during WM_LBUTTONDOWN
+                // leaves TrackPopupMenuEx racing the release and often dismisses it.
+                let pending = app
+                    .inner
+                    .lock()
+                    .ok()
+                    .and_then(|mut inner| inner.pending_menu.take())
+                    .filter(|(_, rect)| rect.contains(x, y));
                 let _ = ReleaseCapture();
                 finish_slider_drag(&app);
+                if let Some((action, rect)) = pending {
+                    let mut point = POINT {
+                        x: (rect.x * scale).round() as i32,
+                        y: ((rect.y + rect.h + 2.0) * scale).round() as i32,
+                    };
+                    let anchor = if unsafe { ClientToScreen(hwnd, &mut point) }.as_bool() {
+                        Some(point)
+                    } else {
+                        None
+                    };
+                    match action {
+                        Action::TimeSelect(field) => show_time_menu(&app, field, anchor),
+                        Action::HotkeySelect(key) => show_hotkey_menu(&app, key, anchor),
+                        _ => {}
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -1682,6 +1710,7 @@ unsafe extern "system" fn panel_wnd_proc(
                     inner.frame = None;
                     inner.hover_hit = None;
                     inner.slider_drag = None;
+                    inner.pending_menu = None;
                 }
                 unsafe {
                     let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
@@ -1827,6 +1856,7 @@ fn handle_click(app: &App, x: f32, y: f32) -> bool {
             Err(_) => return false,
         };
         inner.mouse = (x, y);
+        inner.pending_menu = None;
         let Some((group, index)) = hit_test(&inner, x, y) else {
             return false;
         };
@@ -1851,6 +1881,21 @@ fn handle_click(app: &App, x: f32, y: f32) -> bool {
             inner.slider_drag = Some(SliderDrag { spec, rect });
             drop(inner);
             invalidate_panel(app);
+            return true;
+        }
+        if matches!(action, Action::TimeSelect(_) | Action::HotkeySelect(_)) {
+            let rect = inner
+                .frame
+                .as_ref()
+                .and_then(|frame| match group {
+                    2 => frame.overlay_hits.get(index),
+                    1 => frame.content_hits.get(index),
+                    _ => frame.chrome_hits.get(index),
+                })
+                .map(|hit| hit.rect)
+                .unwrap_or(Rect::default());
+            inner.pending_menu = Some((action, rect));
+            drop(inner);
             return true;
         }
         action
@@ -2061,8 +2106,8 @@ fn perform_action(app: &App, action: Action) {
                 }
             }
         }
-        Action::TimeSelect(field) => show_time_menu(app, field),
-        Action::HotkeySelect(key) => show_hotkey_menu(app, key),
+        Action::TimeSelect(field) => show_time_menu(app, field, None),
+        Action::HotkeySelect(key) => show_hotkey_menu(app, key, None),
     }
 }
 
@@ -2351,7 +2396,7 @@ fn dispatch_command(
         });
 }
 
-fn show_time_menu(app: &App, field: TimeField) {
+fn show_time_menu(app: &App, field: TimeField, anchor: Option<POINT>) {
     let hwnd_raw = app.panel_hwnd.load(Ordering::SeqCst);
     if hwnd_raw == 0 {
         return;
@@ -2384,7 +2429,7 @@ fn show_time_menu(app: &App, field: TimeField) {
     let items: Vec<(String, bool)> = (0..24u8)
         .map(|hour| (format!("{hour:02}:00"), Some(hour) == selected_hour))
         .collect();
-    let Some(index) = pick_menu(hwnd, &items) else {
+    let Some(index) = pick_menu(hwnd, &items, anchor) else {
         return;
     };
     let hour_text = format!("{index:02}:00");
@@ -2427,7 +2472,7 @@ fn show_time_menu(app: &App, field: TimeField) {
     }
 }
 
-fn show_hotkey_menu(app: &App, key: &'static str) {
+fn show_hotkey_menu(app: &App, key: &'static str, anchor: Option<POINT>) {
     let hwnd_raw = app.panel_hwnd.load(Ordering::SeqCst);
     if hwnd_raw == 0 {
         return;
@@ -2452,7 +2497,7 @@ fn show_hotkey_menu(app: &App, key: &'static str) {
         .iter()
         .map(|action| (tr(lang, &format!("hotkey.action.{action}")), *action == current))
         .collect();
-    let Some(index) = pick_menu(hwnd, &items) else {
+    let Some(index) = pick_menu(hwnd, &items, anchor) else {
         return;
     };
     let action = HOTKEY_ACTIONS[index];
@@ -2470,7 +2515,7 @@ fn parse_hour(text: Option<&str>) -> Option<u8> {
     text.split(':').next()?.trim().parse::<u8>().ok().filter(|h| *h < 24)
 }
 
-fn pick_menu(hwnd: HWND, items: &[(String, bool)]) -> Option<usize> {
+fn pick_menu(hwnd: HWND, items: &[(String, bool)], anchor: Option<POINT>) -> Option<usize> {
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_CHECKED, MF_STRING, SetForegroundWindow,
         TrackPopupMenuEx, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
@@ -2490,9 +2535,11 @@ fn pick_menu(hwnd: HWND, items: &[(String, bool)]) -> Option<usize> {
             return None;
         }
     }
-    let mut point = POINT::default();
+    let mut point = anchor.unwrap_or_default();
     unsafe {
-        let _ = GetCursorPos(&mut point);
+        if anchor.is_none() {
+            let _ = GetCursorPos(&mut point);
+        }
         let _ = SetForegroundWindow(hwnd);
     }
     let selected = unsafe {

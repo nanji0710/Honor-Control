@@ -1,3 +1,10 @@
+## Honor Control 3.3.3
+
+Fixed:
+
+- Dropdowns and time selectors now open reliably: the popup menu is deferred until mouse-up with capture and anchored under the clicked control instead of being opened while the mouse button is still down, where Windows could dismiss it immediately.
+- Choice tiles now measure both title and description heights and size each row to the tallest tile, so wrapped descriptions (such as the Windows key modes) no longer overflow the card.
+
 ## Honor Control 3.3.2
 
 Fixed:

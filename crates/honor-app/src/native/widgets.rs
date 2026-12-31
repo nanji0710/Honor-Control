@@ -844,8 +844,13 @@ impl<'a> Builder<'a> {
             let mut max_h = 0.0f32;
             for item in row_items {
                 let desc_w = (tile_w - 20.0).max(20.0);
-                let desc_h = if item.desc.is_empty() { 0.0 } else { self.measure(&item.desc, 10.0, false, desc_w).1 };
-                let h = 12.0 + 20.0 + 6.0 + 18.0 + if item.desc.is_empty() { 0.0 } else { desc_h + 4.0 } + 10.0;
+                let title_h = self.measure(&item.title, 12.0, true, desc_w).1;
+                let desc_h = if item.desc.is_empty() {
+                    0.0
+                } else {
+                    3.0 + self.measure(&item.desc, 10.0, false, desc_w).1
+                };
+                let h = 12.0 + 20.0 + 6.0 + title_h + desc_h + 12.0;
                 max_h = max_h.max(h);
             }
             for (col, item) in row_items.iter().enumerate() {
