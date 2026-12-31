@@ -5,6 +5,7 @@
 //! notification-icon and popup-menu calls are thin wrappers below.
 
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use honor_core::battery::BatteryProtectionMode;
 use honor_core::performance::PerformanceMode;
@@ -997,7 +998,13 @@ fn tray_icon_handle() -> HICON {
     }
 }
 
+static LAST_TRAY_TIP: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
 pub fn create_tray(hwnd: HWND, state: &TrayState) -> bool {
+    let tip = tooltip_from_state(state);
+    if let Ok(mut guard) = LAST_TRAY_TIP.get_or_init(|| Mutex::new(None)).lock() {
+        *guard = Some(tip.clone());
+    }
     let mut data = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -1007,11 +1014,18 @@ pub fn create_tray(hwnd: HWND, state: &TrayState) -> bool {
         hIcon: tray_icon_handle(),
         ..Default::default()
     };
-    fill_tip(&mut data.szTip, &tooltip_from_state(state));
+    fill_tip(&mut data.szTip, &tip);
     unsafe { Shell_NotifyIconW(NIM_ADD, &data).as_bool() }
 }
 
 pub fn update_tray(hwnd: HWND, state: &TrayState) {
+    let tip = tooltip_from_state(state);
+    if let Ok(mut guard) = LAST_TRAY_TIP.get_or_init(|| Mutex::new(None)).lock() {
+        if guard.as_deref() == Some(tip.as_str()) {
+            return;
+        }
+        *guard = Some(tip.clone());
+    }
     let mut data = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -1019,13 +1033,18 @@ pub fn update_tray(hwnd: HWND, state: &TrayState) {
         uFlags: NIF_TIP,
         ..Default::default()
     };
-    fill_tip(&mut data.szTip, &tooltip_from_state(state));
+    fill_tip(&mut data.szTip, &tip);
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
     }
 }
 
 pub fn remove_tray(hwnd: HWND) {
+    if let Some(cell) = LAST_TRAY_TIP.get() {
+        if let Ok(mut guard) = cell.lock() {
+            *guard = None;
+        }
+    }
     let data = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,

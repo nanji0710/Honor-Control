@@ -305,12 +305,17 @@ fn request_refresh(app: &App) {
         return;
     }
     let bridge = app.bridge.clone();
+    let panel_hwnd = Arc::clone(&app.panel_hwnd);
     let _ = std::thread::Builder::new()
         .name("honor-state-refresh".to_string())
         .spawn(move || {
             let state = backend::state_json();
-            unsafe {
-                let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+            // Only reclaim pages while the panel is closed; trimming during
+            // active rendering causes the next frame to fault everything back in.
+            if panel_hwnd.load(Ordering::SeqCst) == 0 {
+                unsafe {
+                    let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+                }
             }
             bridge.post(UiEvent::StateReady(state));
         });
@@ -319,6 +324,46 @@ fn request_refresh(app: &App) {
 fn apply_state(inner: &mut Inner, state: Value) {
     inner.state = state;
     update_lang_and_theme(inner);
+}
+
+/// Fields that only the overview page renders live. Every other page only
+/// reads the stable configuration/device sections, so a sensor-only update
+/// should not rebuild and repaint a page the user is interacting with.
+fn state_stable_changed(old: &Value, new: &Value) -> bool {
+    if old.is_null() || new.is_null() {
+        return true;
+    }
+    for key in ["revision", "tiles", "capabilities", "display", "audio", "services", "settings", "drivers"] {
+        if old.get(key) != new.get(key) {
+            return true;
+        }
+    }
+    match (old.get("device"), new.get("device")) {
+        (Some(Value::Object(a)), Some(Value::Object(b))) => {
+            if a.len() != b.len() {
+                return true;
+            }
+            for (key, value) in a {
+                if matches!(
+                    key.as_str(),
+                    "cpuTemp"
+                        | "batteryTemp"
+                        | "fan1Rpm"
+                        | "fan2Rpm"
+                        | "fan1TargetRpm"
+                        | "fan2TargetRpm"
+                ) {
+                    continue;
+                }
+                if b.get(key) != Some(value) {
+                    return true;
+                }
+            }
+            false
+        }
+        (None, None) => false,
+        _ => true,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1434,10 +1479,6 @@ fn paint_panel(app: &App, hwnd: HWND) {
     }
     unsafe {
         let _ = EndPaint(hwnd, &paint);
-        // Release rendered pages back to standby after each frame: the static
-        // panel repaints only once per second, and this keeps the resident
-        // working set far below the 15 MB budget even during long sessions.
-        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
     let page = inner.page;
     let current = inner.scroll.get(page).copied().unwrap_or(0.0);
@@ -2589,24 +2630,40 @@ fn handle_events_batch(app: &Arc<App>, receiver: &mpsc::Receiver<UiEvent>) {
         match event {
             UiEvent::StateReady(state) => {
                 app.refreshing.store(false, Ordering::SeqCst);
-                let (lang_changed, dark) = {
+                let tray_state = TrayState::from_json(&state);
+                let (lang_changed, theme_changed, state_changed, dark) = {
                     let mut inner = match app.inner.lock() {
                         Ok(guard) => guard,
                         Err(_) => continue,
                     };
                     let old_lang = inner.lang;
-                    apply_state(&mut inner, state.clone());
-                    (inner.lang != old_lang, inner.theme_dark)
+                    let old_dark = inner.theme_dark;
+                    let page = inner.page;
+                    let state_changed = if page == "overview" {
+                        inner.state != state
+                    } else {
+                        state_stable_changed(&inner.state, &state)
+                    };
+                    apply_state(&mut inner, state);
+                    (
+                        inner.lang != old_lang,
+                        inner.theme_dark != old_dark,
+                        state_changed,
+                        inner.theme_dark,
+                    )
                 };
                 let raw = app.panel_hwnd.load(Ordering::SeqCst);
                 if raw != 0 {
                     let hwnd = HWND(raw as *mut core::ffi::c_void);
-                    apply_dwm_theme(hwnd, dark);
-                    invalidate_panel(app);
+                    if theme_changed {
+                        apply_dwm_theme(hwnd, dark);
+                    }
+                    if state_changed || theme_changed || lang_changed {
+                        invalidate_panel(app);
+                    }
                 }
                 let tray_raw = app.tray_hwnd.load(Ordering::SeqCst);
                 if tray_raw != 0 {
-                    let tray_state = TrayState::from_json(&state);
                     tray::update_tray(HWND(tray_raw as *mut core::ffi::c_void), &tray_state);
                 }
                 let _ = lang_changed;

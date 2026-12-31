@@ -3140,6 +3140,7 @@ impl Backend {
                     &enabled.to_string(),
                     true,
                 );
+                crate::services::invalidate_state_cache();
                 Ok(ExecResult::from_task(result))
             }
             "services.set_qianxin" => {
@@ -3149,6 +3150,7 @@ impl Backend {
                     &enabled.to_string(),
                     true,
                 );
+                crate::services::invalidate_state_cache();
                 Ok(ExecResult::from_task(result))
             }
             "services.set_hardware_hotkeys" => {

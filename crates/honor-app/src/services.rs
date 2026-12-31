@@ -7,6 +7,7 @@
 
 use std::ffi::c_void;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use honor_core::settings::keys;
@@ -184,6 +185,37 @@ pub fn security_states() -> Vec<ServiceState> {
         .iter()
         .map(|name| query_service(name))
         .collect()
+}
+
+static SERVICE_STATE_CACHE: OnceLock<Mutex<Option<(Vec<ServiceState>, Vec<ServiceState>, Instant)>>> =
+    OnceLock::new();
+
+/// Service-manager queries wake SCM and open each service; the UI state poll
+/// runs once per second, so share one snapshot for a few seconds and
+/// invalidate it explicitly after service commands.
+fn cached_states() -> (Vec<ServiceState>, Vec<ServiceState>) {
+    let cache = SERVICE_STATE_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((core, security, at)) = guard.as_ref() {
+            if at.elapsed() < Duration::from_secs(5) {
+                return (core.clone(), security.clone());
+            }
+        }
+    }
+    let core = core_states();
+    let security = security_states();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((core.clone(), security.clone(), Instant::now()));
+    }
+    (core, security)
+}
+
+pub fn invalidate_state_cache() {
+    if let Some(cache) = SERVICE_STATE_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = None;
+        }
+    }
 }
 
 fn set_start_type(name: &str, start_type: u32, delayed: bool) -> bool {
@@ -891,11 +923,10 @@ pub fn set_security_sdk_enabled(enabled: bool) -> bool {
 }
 
 pub fn services_json() -> serde_json::Value {
-    let core = core_states();
+    let (core, security) = cached_states();
     let installed: Vec<&ServiceState> = core.iter().filter(|state| state.installed).collect();
     let running = installed.iter().filter(|state| state.running).count();
     let disabled = store::bool_default_false(keys::HONOR_CORE_SERVICES_DISABLED);
-    let security = security_states();
     let sec_installed: Vec<&ServiceState> =
         security.iter().filter(|state| state.installed).collect();
     let sec_disabled = sec_installed
@@ -919,8 +950,9 @@ pub fn services_json() -> serde_json::Value {
 }
 
 pub fn capabilities() -> (bool, bool) {
-    let core_installed = CORE_SERVICES.iter().any(|name| query_service(name).installed);
-    let security_installed = SECURITY_SERVICES.iter().any(|name| query_service(name).installed);
+    let (core, security) = cached_states();
+    let core_installed = core.iter().any(|state| state.installed);
+    let security_installed = security.iter().any(|state| state.installed);
     (core_installed, security_installed)
 }
 

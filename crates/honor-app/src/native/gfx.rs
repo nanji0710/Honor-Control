@@ -16,7 +16,7 @@ use windows::Win32::Graphics::GdiPlus::{
     GdipCreateFromHDC, GdipCreateLineBrushFromRect, GdipCreatePath, GdipCreatePen1,
     GdipCreateSolidFill, GdipCreateStringFormat, GdipDeleteBrush, GdipDeleteFont,
     GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
-    GdipDeleteStringFormat, GdipDrawEllipse, GdipDrawLine, GdipDrawPath, GdipDrawString,
+    GdipDeleteStringFormat, GdipDrawEllipse, GdipDrawLine, GdipDrawPath, GdipDrawRectangle, GdipDrawString,
     GdipFillEllipse, GdipFillPath, GdipFillRectangle, GdipGraphicsClear, GdipMeasureString,
     GdipResetClip, GdipScaleWorldTransform, GdipSetClipRect, GdipSetStringFormatAlign, GdipSetStringFormatFlags,
     GdipSetStringFormatLineAlign, GdipSetStringFormatTrimming, GdipSetTextRenderingHint,
@@ -173,6 +173,17 @@ pub struct Gfx {
     fonts: HashMap<u32, *mut GpFont>,
     brushes: HashMap<Argb, *mut GpSolidFill>,
     pens: HashMap<(Argb, u32), *mut GpPen>,
+    // Layout rebuilds measure the same labels every frame; cache measurements
+    // by exact text/parameters with a hard entry cap so sensor numbers cannot
+    // grow the map without bound.
+    measure_cache: HashMap<String, Vec<((u32, bool, u32), (f32, f32))>>,
+    measure_entries: usize,
+    text_width_cache: HashMap<String, Vec<((u32, bool), f32)>>,
+    text_width_entries: usize,
+    icon_bounds_cache: HashMap<String, Vec<(u32, (f32, f32, f32, f32))>>,
+    // Rounded card/tile outlines repeat on every hover and sensor repaint.
+    // Cache the GDI+ path by exact geometry with a hard cap.
+    path_cache: HashMap<(u32, u32, u32, u32, u32), *mut GpPath>,
     formats: Formats,
     pub dpi_scale: f32,
 }
@@ -269,6 +280,12 @@ impl Gfx {
             fonts: HashMap::new(),
             brushes: HashMap::new(),
             pens: HashMap::new(),
+            measure_cache: HashMap::new(),
+            measure_entries: 0,
+            text_width_cache: HashMap::new(),
+            text_width_entries: 0,
+            icon_bounds_cache: HashMap::new(),
+            path_cache: HashMap::new(),
             formats,
             dpi_scale: scale.clamp(0.8, 3.0),
         }
@@ -337,6 +354,12 @@ impl Gfx {
         if text.is_empty() {
             return (0.0, size * 1.35);
         }
+        let key = (size.to_bits(), bold, max_width.max(1.0).to_bits());
+        if let Some(entries) = self.measure_cache.get(text) {
+            if let Some((_, value)) = entries.iter().find(|(cached, _)| *cached == key) {
+                return *value;
+            }
+        }
         let font = self.font(size, bold, false);
         if self.measure_g.is_null() || font.is_null() {
             return (text.chars().count() as f32 * size * 0.55, size * 1.35);
@@ -374,12 +397,28 @@ impl Gfx {
         } else {
             size * 1.35
         };
-        (width.ceil(), height.ceil() + 1.0)
+        let value = (width.ceil(), height.ceil() + 1.0);
+        if self.measure_entries >= 1024 {
+            self.measure_cache.clear();
+            self.measure_entries = 0;
+        }
+        self.measure_entries += 1;
+        self.measure_cache
+            .entry(text.to_string())
+            .or_default()
+            .push((key, value));
+        value
     }
 
     pub fn text_width(&mut self, text: &str, size: f32, bold: bool) -> f32 {
         if text.is_empty() {
             return 0.0;
+        }
+        let key = (size.to_bits(), bold);
+        if let Some(entries) = self.text_width_cache.get(text) {
+            if let Some((_, value)) = entries.iter().find(|(cached, _)| *cached == key) {
+                return *value;
+            }
         }
         let font = self.font(size, bold, false);
         if self.measure_g.is_null() || font.is_null() {
@@ -408,15 +447,30 @@ impl Gfx {
                 &mut lines,
             );
         }
-        if bounds.Width.is_finite() && bounds.Width > 0.0 {
+        let value = if bounds.Width.is_finite() && bounds.Width > 0.0 {
             bounds.Width.ceil()
         } else {
             0.0
+        };
+        if self.text_width_entries >= 1024 {
+            self.text_width_cache.clear();
+            self.text_width_entries = 0;
         }
+        self.text_width_entries += 1;
+        self.text_width_cache
+            .entry(text.to_string())
+            .or_default()
+            .push((key, value));
+        value
     }
 
-
     pub fn icon_bounds(&mut self, text: &str, size: f32) -> (f32, f32, f32, f32) {
+        let key = size.to_bits();
+        if let Some(entries) = self.icon_bounds_cache.get(text) {
+            if let Some((_, value)) = entries.iter().find(|(cached, _)| *cached == key) {
+                return *value;
+            }
+        }
         let font = self.font(size, false, true);
         if self.measure_g.is_null() || font.is_null() {
             return (0.0, 0.0, size, size);
@@ -439,38 +493,29 @@ impl Gfx {
                 &mut lines,
             );
         }
-        if bounds.Width.is_finite() && bounds.Height.is_finite() && bounds.Width > 0.5 && bounds.Height > 0.5 {
+        let value = if bounds.Width.is_finite() && bounds.Height.is_finite() && bounds.Width > 0.5 && bounds.Height > 0.5 {
             (bounds.X, bounds.Y, bounds.Width, bounds.Height)
         } else {
             (0.0, 0.0, size, size)
+        };
+        if self.icon_bounds_cache.len() >= 128 {
+            self.icon_bounds_cache.clear();
         }
+        self.icon_bounds_cache
+            .entry(text.to_string())
+            .or_default()
+            .push((key, value));
+        value
     }
 
     fn rounded_path(rect: Rect, radius: f32) -> *mut GpPath {
+        let r = radius.min(rect.w / 2.0).min(rect.h / 2.0);
+        if r <= 0.5 || rect.w <= 0.0 || rect.h <= 0.0 {
+            return std::ptr::null_mut();
+        }
         let mut path: *mut GpPath = std::ptr::null_mut();
         unsafe {
             if !gp_ok(GdipCreatePath(FillModeWinding, &mut path)) {
-                return std::ptr::null_mut();
-            }
-            let r = radius.min(rect.w / 2.0).min(rect.h / 2.0).max(0.0);
-            if r <= 0.5 {
-                GdipAddPathArc(path, rect.x, rect.y, rect.w, rect.h, 0.0, 0.0);
-                // A full rectangle via four arcs is overkill; use lines.
-                let _ = GdipDeletePath(path);
-                let mut p: *mut GpPath = std::ptr::null_mut();
-                if gp_ok(GdipCreatePath(FillModeWinding, &mut p)) {
-                    use windows::Win32::Graphics::GdiPlus::{GdipAddPathLine, GdipAddPathLine2, PointF};
-                    let pts = [
-                        PointF { X: rect.x, Y: rect.y },
-                        PointF { X: rect.x + rect.w, Y: rect.y },
-                        PointF { X: rect.x + rect.w, Y: rect.y + rect.h },
-                        PointF { X: rect.x, Y: rect.y + rect.h },
-                    ];
-                    let _ = GdipAddPathLine2(p, pts.as_ptr(), pts.len() as i32);
-                    GdipClosePathFigure(p);
-                    let _ = GdipAddPathLine;
-                    return p;
-                }
                 return std::ptr::null_mut();
             }
             let d = r * 2.0;
@@ -479,6 +524,36 @@ impl Gfx {
             GdipAddPathArc(path, rect.x + rect.w - d, rect.y + rect.h - d, d, d, 0.0, 90.0);
             GdipAddPathArc(path, rect.x, rect.y + rect.h - d, d, d, 90.0, 90.0);
             GdipClosePathFigure(path);
+        }
+        path
+    }
+
+    fn rounded_path_for(&mut self, rect: Rect, radius: f32) -> *mut GpPath {
+        if radius <= 0.5 || rect.w <= 0.0 || rect.h <= 0.0 {
+            return std::ptr::null_mut();
+        }
+        let key = (
+            rect.x.to_bits(),
+            rect.y.to_bits(),
+            rect.w.to_bits(),
+            rect.h.to_bits(),
+            radius.to_bits(),
+        );
+        if let Some(path) = self.path_cache.get(&key) {
+            return *path;
+        }
+        if self.path_cache.len() >= 512 {
+            for (_, path) in self.path_cache.drain() {
+                if !path.is_null() {
+                    unsafe {
+                        let _ = GdipDeletePath(path);
+                    }
+                }
+            }
+        }
+        let path = Self::rounded_path(rect, radius);
+        if !path.is_null() {
+            self.path_cache.insert(key, path);
         }
         path
     }
@@ -495,6 +570,7 @@ impl Gfx {
                 stroke,
                 gradient,
             } => {
+                let path = self.rounded_path_for(*rect, *radius);
                 if let Some((c1, c2)) = gradient {
                     unsafe {
                         let rf = RectF {
@@ -512,10 +588,8 @@ impl Gfx {
                             windows::Win32::Graphics::GdiPlus::WrapModeTile,
                             &mut brush,
                         )) {
-                            let path = Self::rounded_path(*rect, *radius);
                             if !path.is_null() {
                                 let _ = GdipFillPath(g, brush as *mut GpBrush, path);
-                                let _ = GdipDeletePath(path);
                             } else {
                                 let _ = GdipFillRectangle(
                                     g,
@@ -533,10 +607,17 @@ impl Gfx {
                     let brush = self.brush(*color);
                     if !brush.is_null() {
                         unsafe {
-                            let path = Self::rounded_path(*rect, *radius);
                             if !path.is_null() {
                                 let _ = GdipFillPath(g, brush as *mut GpBrush, path);
-                                let _ = GdipDeletePath(path);
+                            } else {
+                                let _ = GdipFillRectangle(
+                                    g,
+                                    brush as *mut GpBrush,
+                                    rect.x,
+                                    rect.y,
+                                    rect.w,
+                                    rect.h,
+                                );
                             }
                         }
                     }
@@ -545,10 +626,10 @@ impl Gfx {
                     let pen = self.pen(*color, *width);
                     if !pen.is_null() {
                         unsafe {
-                            let path = Self::rounded_path(*rect, *radius);
                             if !path.is_null() {
                                 let _ = GdipDrawPath(g, pen, path);
-                                let _ = GdipDeletePath(path);
+                            } else {
+                                let _ = GdipDrawRectangle(g, pen, rect.x, rect.y, rect.w, rect.h);
                             }
                         }
                     }
@@ -652,8 +733,11 @@ impl Gfx {
                     Height: rect.h.max(1.0),
                 };
                 if *valign == TextVAlign::Middle && !*icon {
-                    let (_, measured_h) = self.measure_text(text, *size, *bold, rect.w.max(1.0));
-                    let h = if *wrap { measured_h } else { (*size * 1.35).ceil() };
+                    let h = if *wrap {
+                        self.measure_text(text, *size, *bold, rect.w.max(1.0)).1
+                    } else {
+                        (*size * 1.35).ceil()
+                    };
                     if h < rect.h {
                         draw_rect.Y += ((rect.h - h) / 2.0).floor();
                     }
@@ -708,7 +792,11 @@ impl Gfx {
             let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
             let _ = GdipSetPixelOffsetMode(g, PixelOffsetModeHighQuality);
             let _ = GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
-            let _ = GdipGraphicsClear(g, background);
+            // The chrome list always starts with an opaque full-window
+            // background, so clearing the whole surface first is redundant.
+            if chrome.is_empty() {
+                let _ = GdipGraphicsClear(g, background);
+            }
             if (scale - 1.0).abs() > 0.001 {
                 let _ = GdipScaleWorldTransform(g, scale, scale, MatrixOrderPrepend);
             }
@@ -745,6 +833,11 @@ impl Drop for Gfx {
             for (_, font) in self.fonts.drain() {
                 if !font.is_null() {
                     let _ = GdipDeleteFont(font);
+                }
+            }
+            for (_ , path) in self.path_cache.drain() {
+                if !path.is_null() {
+                    let _ = GdipDeletePath(path);
                 }
             }
             for (_, brush) in self.brushes.drain() {
