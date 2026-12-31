@@ -23,7 +23,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, MF_CHECKED, MF_GRAYED,
     MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow, TrackPopupMenuEx, HICON,
-    HMENU, IDI_APPLICATION, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
+    HMENU, IDI_APPLICATION, TPM_NOANIMATION, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
 };
 
 use crate::native::i18n::{tr, trf, Lang};
@@ -1220,6 +1220,9 @@ impl MenuBuild {
                         return false;
                     };
                     if !self.append_entries(submenu, entries, lang) {
+                        unsafe {
+                            let _ = DestroyMenu(submenu);
+                        }
                         return false;
                     }
                     let text = wide(&localize_label(lang, id, label, false));
@@ -1263,7 +1266,7 @@ pub fn show_menu(hwnd: HWND, state: &TrayState, lang: Lang) -> Option<TrayAction
     let selected = unsafe {
         TrackPopupMenuEx(
             menu,
-            (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
+            (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NOANIMATION).0,
             point.x,
             point.y,
             hwnd,

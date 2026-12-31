@@ -166,13 +166,15 @@
 ### UI 规则（原生 Win32 + GDI+ 面板）
 
 - **唯一命令入口**：页面只产生 `native::widgets::Action`（命令常量在 `native/pages/mod.rs` 的 `cmd` 模块），由 `native/mod.rs` 的 `dispatch_command` 调用 `Backend::execute`；新增后端命令必须同步页面动作、`backend::dispatch` 与 `verify.ps1` 的 CLI/契约检查。
-- **状态 schema 以 `backend::state_json()` 为准**：顶层 `revision/device/system/display/audio/services/settings/tiles/drivers/capabilities/sensorsFreshness`，字段 camelCase；页面通过 `native::pages` 的访问器读取，不另造前端缓存。面板关闭时不要主动调用完整 `state_json()`（会加载探测/驱动数据）；由托盘菜单或打开面板按需刷新。
+- **状态 schema 以 `backend::state_json()` 为准**：顶层 `revision/device/system/display/audio/services/settings/tiles/drivers/capabilities/sensorsFreshness`，字段 camelCase；页面通过 `native::pages` 的访问器读取，不另造前端缓存。面板关闭时不要主动调用完整 `state_json()`（会加载探测/驱动数据）；托盘菜单不在 UI 线程调用 `state_json()`（只读缓存状态，状态未就绪时等刷新事件再开菜单），状态由打开面板或后台刷新更新。
 - **能力驱动**：禁止在 UI 写死机型、VID/PID 或可用性；按 `caps(state, key)` / `caps_list(state, key)` 隐藏卡片/开关/磁贴，不再有始终显示的例外。性能模式卡片按 `performanceModeList` 生成选项（不再固定三张磁贴），托盘菜单同步用 `TrayState` 中的能力字段；风扇档位按 `fanLevelMax` 生成 0..max；触控板手势按 `gestureBrightness`/`gestureVolume`/`gestureControlCenter`/`gestureWindowCorners` 分别隐藏；CPU 限制滑块的 min/max/step 取 `device.cpuLimitRanges`；刷新率自动切换按 `refreshRateAuto`。能力 key 与 `capabilities_json()` 同名。
 - **三语**：所有可见文案写进 `crates/honor-app/src/native/i18n.rs` 的 `[zh, en, ru]` 三元组（`Lang::{Zh,En,Ru}`），三种语言同时补齐；不要在页面里拼接未翻译的英文。固定叫法：定时、电脑管家、奇安信防护、触摸屏、色彩模式。可见产品名为 **Honor Control**（`app.name`），内部 exe/任务/注册表/数据路径保持旧名。
 - **无外部资源**：不引用 CDN、外部字体/图片/脚本；图标使用 `widgets::icon_glyph` 映射到系统 Segoe Fluent Icons/MDL2 字形；不引入 npm、打包器或前端框架。`verify.ps1` 扫描 `native/` 中的外部 URL。
 - **样式与主题**：颜色、圆角、字号走 `native/theme.rs` 的语义 token，主题由 `settings.theme` 与 Windows 主题决定；控件用 `native/widgets.rs` 的既有方法（`card`/`row_switch`/`segmented`/`choice_tiles`/`slider`/`button` 等），不在页面里散落原始色值。绘制坐标统一使用逻辑像素，`Gfx::present` 应用 DPI 世界缩放；鼠标坐标需除以 `inner.scale`。
 - **操作结果**：按钮/开关/命令通过 `StatusMap`（key 为 `"page|status"`）显示 `applying/applied/failed/busy/unconfirmed/declined`；危害操作必须带 `ConfirmSpec`（危险样式）并走模态确认；只有真实 `applied` 才能显示已应用。
 - **窗口行为**：窗口为无边框 `WS_POPUP|WS_THICKFRAME`，`WM_NCHITTEST` 提供标题栏拖动/缩放/自定义标题栏按钮；关闭按钮销毁面板窗口回到托盘（再次打开重建），退出只由托盘菜单或清理流程负责；最小化/最大化/置顶/重置位置走 `WindowAction`。
+- **无边框与 DWM**：保留 `WS_THICKFRAME` 缩放时 Windows 11 会沿客户区画 1 px DWM 边框；`apply_dwm_theme` 设 `DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE`，面板处理 `WM_NCPAINT`/`WM_NCACTIVATE`，back buffer 尺寸取 `GetClientRect` 的实际物理像素。
+- **弹出菜单**：下拉与托盘菜单都只在鼠标事件返回后经 posted 消息进入 `TrackPopupMenuEx`（带 `TPM_RETURNCMD|TPM_NOANIMATION`），不要在按下或托盘回调里直接开模态菜单；托盘右键合并重复请求，禁止在 UI 线程调用 `state_json()`。
 - **页面**：固定 8 页（overview/power/keyboard/display/audio/services/settings/drivers），在 `native/pages/mod.rs` 的 `build_page` 与 `native/mod.rs` 的 `PAGE_DEFS` 注册。每页导出 `build(...) -> (Vec<Cmd>, Vec<Hit>, f32)`，只做布局与命中区域，不发请求、不阻塞。
 - **窗口/线程边界**：所有 GDI+、窗口和托盘操作只在 UI 线程；后台线程只通过 `UiBridge::post` 发事件并用 `PostMessageW(WM_APP_WAKE)` 唤醒；关闭/退出时先停止事件运行时与更新 watcher，再销毁窗口并调用 `backend::shutdown_eye_care()`。
 

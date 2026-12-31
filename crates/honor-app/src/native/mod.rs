@@ -22,7 +22,8 @@ use serde_json::{json, Value};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, UpdateWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -31,7 +32,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, 
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetMessageW, GetWindowRect, IsIconic, LoadCursorW,
+    GetClientRect, GetMessageW, GetWindowRect, IsIconic, LoadCursorW,
     PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow,
     SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
     HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
@@ -39,8 +40,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_NOMOVE, SWP_NOSIZE,
     SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_APP,
     WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
-    WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
     WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
     WS_THICKFRAME,
 };
@@ -81,6 +82,13 @@ const PAGE_DEFS: &[PageDef] = &[
 
 const WM_APP_WAKE: u32 = WM_APP + 1;
 const WM_APP_TRAY: u32 = WM_APP + 2;
+const WM_APP_TRAY_MENU: u32 = WM_APP + 3;
+
+// A tray right-click is deferred until the shell notification returns, and
+// duplicate right-clicks while a menu is already open are coalesced instead of
+// nesting a second modal menu on the UI thread.
+static TRAY_MENU_PENDING: AtomicBool = AtomicBool::new(false);
+static TRAY_MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
 const TITLE_H: f32 = 38.0;
 const HEADER_H: f32 = 86.0;
@@ -422,6 +430,15 @@ fn apply_dwm_theme(hwnd: HWND, dark: bool) {
             &corner as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
         );
+        // WS_THICKFRAME keeps resizing working with a custom frame, but
+        // Windows 11 draws a 1 px DWM border over the client edge by default.
+        let border = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
     }
 }
 
@@ -460,9 +477,25 @@ unsafe extern "system" fn tray_wnd_proc(
                     show_panel(&app);
                 }
             } else if event == 0x0205 {
-                // WM_RBUTTONUP / context menu
-                if let Some(app) = app() {
+                // WM_RBUTTONUP / context menu. Post a dedicated message so the
+                // shell callback returns before the modal menu loop starts.
+                if !TRAY_MENU_PENDING.swap(true, Ordering::SeqCst) {
+                    let _ = PostMessageW(
+                        Some(hwnd),
+                        WM_APP_TRAY_MENU,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_TRAY_MENU => {
+            TRAY_MENU_PENDING.store(false, Ordering::SeqCst);
+            if let Some(app) = app() {
+                if !TRAY_MENU_OPEN.swap(true, Ordering::SeqCst) {
                     handle_tray_menu(&app, hwnd);
+                    TRAY_MENU_OPEN.store(false, Ordering::SeqCst);
                 }
             }
             LRESULT(0)
@@ -476,32 +509,28 @@ unsafe extern "system" fn tray_wnd_proc(
 }
 
 fn handle_tray_menu(app: &App, hwnd: HWND) {
-    let (tray_state, lang) = {
+    let (tray_state, lang, has_state) = {
         let inner = match app.inner.lock() {
             Ok(guard) => guard,
             Err(_) => return,
         };
-        let state = if inner.state.is_null() {
-            Value::Null
-        } else {
-            inner.state.clone()
-        };
-        (TrayState::from_json(&state), inner.lang)
+        (
+            TrayState::from_json(&inner.state),
+            inner.lang,
+            !inner.state.is_null(),
+        )
     };
-    let state = if tray_state.supported_rates.is_empty() && tray_state.battery_percent == 0 {
-        let fresh = backend::state_json();
-        let parsed = TrayState::from_json(&fresh);
-        if let Ok(mut inner) = app.inner.lock() {
-            apply_state(&mut inner, fresh);
-        }
-        parsed
-    } else {
-        tray_state
-    };
-    let Some(action) = tray::show_menu(hwnd, &state, lang) else {
+    if !has_state {
+        // Never run the blocking state snapshot on the UI thread. Wait for the
+        // in-flight/prewarm refresh and reopen the menu when its state arrives.
+        TRAY_MENU_PENDING.store(true, Ordering::SeqCst);
+        request_refresh(app);
+        return;
+    }
+    let Some(action) = tray::show_menu(hwnd, &tray_state, lang) else {
         return;
     };
-    handle_tray_action(app, action, state);
+    handle_tray_action(app, action, tray_state);
 }
 
 fn handle_tray_action(app: &App, action: TrayAction, state: TrayState) {
@@ -1450,8 +1479,15 @@ fn paint_panel(app: &App, hwnd: HWND) {
     }
     let layout = layout_inner(&mut inner, width, height);
     let theme = Theme::new(inner.theme_dark);
-    let physical_w = (width * scale).round() as i32;
-    let physical_h = (height * scale).round() as i32;
+    let mut client = RECT::default();
+    let (physical_w, physical_h) = if unsafe { GetClientRect(hwnd, &mut client) }.is_ok() {
+        (client.right - client.left, client.bottom - client.top)
+    } else {
+        (
+            (width * scale).round() as i32,
+            (height * scale).round() as i32,
+        )
+    };
     let mut paint = windows::Win32::Graphics::Gdi::PAINTSTRUCT::default();
     let hdc = unsafe { BeginPaint(hwnd, &mut paint) };
     let gfx_ptr: *mut Option<Gfx> = &mut inner.gfx;
@@ -1505,6 +1541,8 @@ unsafe extern "system" fn panel_wnd_proc(
                 DefWindowProcW(hwnd, message, wparam, lparam)
             }
         }
+        WM_NCPAINT => LRESULT(0),
+        WM_NCACTIVATE => LRESULT(1),
         WM_NCHITTEST => {
             let Some(app) = app() else {
                 return DefWindowProcW(hwnd, message, wparam, lparam);
@@ -2665,6 +2703,16 @@ fn handle_events_batch(app: &Arc<App>, receiver: &mpsc::Receiver<UiEvent>) {
                 let tray_raw = app.tray_hwnd.load(Ordering::SeqCst);
                 if tray_raw != 0 {
                     tray::update_tray(HWND(tray_raw as *mut core::ffi::c_void), &tray_state);
+                }
+                if TRAY_MENU_PENDING.swap(false, Ordering::SeqCst) && tray_raw != 0 {
+                    let _ = unsafe {
+                        PostMessageW(
+                            Some(HWND(tray_raw as *mut core::ffi::c_void)),
+                            WM_APP_TRAY_MENU,
+                            WPARAM(0),
+                            LPARAM(0),
+                        )
+                    };
                 }
                 let _ = lang_changed;
             }
