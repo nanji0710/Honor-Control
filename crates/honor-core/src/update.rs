@@ -14,13 +14,13 @@ use crate::settings::AppLanguage;
 // Application update constants
 // ---------------------------------------------------------------------------
 
-pub const APP_REPOSITORY: &str = "rd-zzzz/Honor-MagicBook-Helper";
+pub const APP_REPOSITORY: &str = "nanji0710/Honor-Control";
 pub const APP_ASSET_NAME: &str = "HonorMagicBookHelper.exe";
 pub const LATEST_RELEASE_API_URL: &str =
-    "https://api.github.com/repos/rd-zzzz/Honor-MagicBook-Helper/releases/latest";
+    "https://api.github.com/repos/nanji0710/Honor-Control/releases/latest";
 pub const LATEST_RELEASE_PAGE_URL: &str =
-    "https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/latest";
-pub const RELEASES_PAGE_URL: &str = "https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases";
+    "https://github.com/nanji0710/Honor-Control/releases/latest";
+pub const RELEASES_PAGE_URL: &str = "https://github.com/nanji0710/Honor-Control/releases";
 pub const RELEASE_ASSET_HOSTS: [&str; 3] = [
     "github.com",
     "objects.githubusercontent.com",
@@ -1436,7 +1436,7 @@ mod tests {
     #[test]
     fn release_asset_validation() {
         let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let url = "https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/download/v2.24.0/HonorMagicBookHelper.exe";
+        let url = "https://github.com/nanji0710/Honor-Control/releases/download/v2.24.0/HonorMagicBookHelper.exe";
         assert!(is_valid_release_asset(
             Some("v2.24.0"),
             Some("HonorMagicBookHelper.exe"),
@@ -1451,7 +1451,7 @@ mod tests {
             1,
             Some(&hash.to_ascii_uppercase())
         ));
-        let wrong_tag_url = "https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/download/v1.0.0/HonorMagicBookHelper.exe";
+        let wrong_tag_url = "https://github.com/nanji0710/Honor-Control/releases/download/v1.0.0/HonorMagicBookHelper.exe";
         assert!(!is_valid_release_asset(
             Some("v2.24.0"),
             Some("HonorMagicBookHelper.exe"),
@@ -1515,8 +1515,8 @@ mod tests {
         assert!(is_release_asset_host("release-assets.githubusercontent.com"));
         assert!(!is_release_asset_host("evil.example"));
         assert_eq!(
-            resolve_release_page_url(Some("https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/tag/v3")),
-            "https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/tag/v3"
+            resolve_release_page_url(Some("https://github.com/nanji0710/Honor-Control/releases/tag/v3")),
+            "https://github.com/nanji0710/Honor-Control/releases/tag/v3"
         );
         assert_eq!(resolve_release_page_url(Some("http://github.com/x")), LATEST_RELEASE_PAGE_URL);
         assert_eq!(resolve_release_page_url(Some("https://evil.example/x")), LATEST_RELEASE_PAGE_URL);

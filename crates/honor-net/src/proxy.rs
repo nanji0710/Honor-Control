@@ -542,7 +542,7 @@ mod tests {
 
     #[test]
     fn parses_host_port_forms_from_golden_cases() {
-        let api = url("https://api.github.com/repos/rd-zzzz/Honor-MagicBook-Helper/releases/latest");
+        let api = url("https://api.github.com/repos/nanji0710/Honor-Control/releases/latest");
         let plain = url("http://example.com/file");
 
         assert_eq!(
@@ -616,7 +616,7 @@ mod tests {
 
     #[test]
     fn override_bypass_golden_cases() {
-        let api = url("https://api.github.com/repos/rd-zzzz/Honor-MagicBook-Helper/releases/latest");
+        let api = url("https://api.github.com/repos/nanji0710/Honor-Control/releases/latest");
         let intranet = url("http://intranet/");
 
         assert!(is_bypassed(Some("*"), &api));

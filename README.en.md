@@ -1,14 +1,14 @@
 # Honor Control — a lightweight open-source alternative to HONOR PC Manager
 
-[![Latest release](https://img.shields.io/github/v/release/rd-zzzz/Honor-MagicBook-Helper?label=Download)](https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/rd-zzzz/Honor-MagicBook-Helper/total)](https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases)
-[![Build](https://github.com/rd-zzzz/Honor-MagicBook-Helper/actions/workflows/build.yml/badge.svg)](https://github.com/rd-zzzz/Honor-MagicBook-Helper/actions/workflows/build.yml)
+[![Latest release](https://img.shields.io/github/v/release/nanji0710/Honor-Control?label=Download)](https://github.com/nanji0710/Honor-Control/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/nanji0710/Honor-Control/total)](https://github.com/nanji0710/Honor-Control/releases)
+[![Build](https://github.com/nanji0710/Honor-Control/actions/workflows/build.yml/badge.svg)](https://github.com/nanji0710/Honor-Control/actions/workflows/build.yml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20x64-blue)](#system-requirements)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [简体中文](README.md) | **English** | [Русский](README.ru.md)
 
-**Honor Control** (the visible window and product name; the executable, scheduled task, registry keys and data folder keep the legacy `HonorMagicBookHelper` names so upgrades and existing task bindings stay compatible) talks to the laptop's BIOS directly to manage everyday HONOR MagicBook hardware controls (charge limit, keyboard backlight, smart/performance/HUNTER modes, GPU mode, fan noise mode and fan level, GPU overclock, refresh rate, eye comfort and colour modes, touchpad, audio, and driver updates), so **HONOR PC Manager is not needed** (PC Manager's software-layer scheduling is not included). This project is based on [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper), with its hardware interface and tray foundation from upstream; this version is rewritten as a Rust workspace with a native Win32/GDI+ control panel and no WebView2 dependency.
+**Honor Control** (the visible window and product name; the executable, scheduled task, registry keys and data folder keep the legacy `HonorMagicBookHelper` names so upgrades and existing task bindings stay compatible) talks to the laptop's BIOS directly to manage everyday HONOR laptop hardware controls (charge limit, keyboard backlight, smart/performance/HUNTER modes, GPU mode, fan noise mode and fan level, GPU overclock, CPU power limits, refresh rate, eye comfort and colour modes, touchpad, audio, and driver updates). **Basic BIOS/EC controls do not require HONOR PC Manager to be running**; HNSDK-backed features (fan levels, CPU power limits, GPU overclock and custom tuning) read the installed HONOR HunterCamp/HNSDK and configuration, and hide their cards automatically when absent or disabled. This project is based on [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper), with its hardware interface and tray foundation from upstream; this version is rewritten as a Rust workspace with a native Win32/GDI+ control panel and no WebView2 dependency.
 
 - **Portable**: a single `HonorMagicBookHelper.exe` with no installer, no .NET runtime and no WebView2 Runtime or bundled DLLs.
 - **Lightweight**: one tray process and an on-demand native Win32 control panel; closing the panel destroys the window and releases GDI+ resources, tray idle memory is typically a few MB, and there are no background services or Chromium child processes.
@@ -16,7 +16,7 @@
 - **No data collection**: no telemetry. It goes online only to check for updates and look up drivers; see [Network and privacy](#network-and-privacy).
 
 > [!NOTE]
-> **Scope & notice**: This is an unofficial open-source tool, not affiliated with HONOR. It has been tested in full only on the **HONOR MagicBook Pro 14 2026 (`ZQC-P`, BIOS 1.12)**. Hardware changes are executed by the laptop's BIOS/EC and availability on other models depends on their BIOS—please evaluate for your model. Compatibility reports from other models (using the self-test on the Settings page) are welcome via [Issues](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues).
+> **Scope & notice**: This is an unofficial open-source tool, not affiliated with HONOR. It has been tested in full on the **HONOR WIN H7 (`NWB2-G`, Core Ultra 7 251HX + RTX 5060, BIOS 3.06)** (performance modes, BIOS capability probing, HNSDK tuning, 2026 33-byte touchpad, display/audio probing); features on other HONOR models are enabled automatically by runtime probing depending on each model's BIOS/EC and installed drivers/HNSDK configuration—please evaluate for your model. Compatibility reports from other models (using the self-test on the Settings page) are welcome via [Issues](https://github.com/nanji0710/Honor-Control/issues).
 
 ## Contents
 
@@ -57,12 +57,12 @@ The **Quick access** section on the Overview page defaults to six tiles: battery
 ### System requirements
 
 - Windows 10 or 11 (x64)
-- An HONOR MagicBook laptop
-- HONOR PC Manager is **not** needed. If installed, uninstalling its main program is recommended (HONOR drivers can stay), otherwise both apps compete for the same hardware controls.
+- An HONOR laptop (MagicBook / WIN series; fully tested on the HONOR WIN H7 `NWB2-G`)
+- **HONOR PC Manager does not need to be running**: basic BIOS/EC features work without it; if PC Manager is installed, stopping or uninstalling its main program and background services (keeping HONOR drivers) is recommended so both apps do not compete for the same hardware controls. HNSDK features (fan levels, CPU power limits, GPU overclock and custom tuning) require the installed HONOR HunterCamp `HNSDK.dll`, `OS2SOCService.dll` and XML configuration, and their cards hide automatically when missing.
 
 ### Install and run
 
-1. Download `HonorMagicBookHelper.exe` from the [latest release](https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/latest).
+1. Download `HonorMagicBookHelper.exe` from the [latest release](https://github.com/nanji0710/Honor-Control/releases/latest).
 2. Double-click it; an icon appears in the system tray.
 3. Left-click the tray icon to open the control panel, right-click for the tray menu. **Start with Windows** is enabled by default on first launch and can be turned off on the Settings page.
 
@@ -124,9 +124,9 @@ The app has no telemetry and never sends serial numbers or unique device IDs. Ev
 <summary><b>Do I need to keep HONOR PC Manager?</b></summary>
 <br>
 
-No. Uninstalling its main program and background services is recommended (keep only the HONOR drivers). Running both causes conflicts over the same hardware controls, which can break function keys or LED states. After uninstalling, HUNTER mode, GPU mode and fan noise mode can be switched in this app's Battery & performance page when the model supports them; if the firmware rejects the write, use PC Manager instead.
+Basic BIOS/EC features do not need PC Manager running, so its main program and background services can be uninstalled while keeping only the HONOR drivers; running both may cause conflicts over the same hardware controls, breaking function keys or LED states. HUNTER mode, GPU mode and fan noise mode can be switched in this app's Battery & performance page when the model supports them; if the firmware rejects the write, use PC Manager instead.
 
-If you do not want to uninstall it yet, try disabling its services on the **HONOR services** page first. Switch PC Manager back to normal mode beforehand—see the next question.
+HNSDK features (fan levels, CPU power limits, GPU overclock and custom tuning) require the installed HONOR HunterCamp/HNSDK (`HNSDK.dll`, `OS2SOCService.dll` and XML configuration), and some models also need `HunterCampService` running; removing or disabling those components hides the corresponding cards via runtime probing or makes the write fail. If you do not want to uninstall PC Manager yet, try disabling its services on the **HONOR services** page first—but keep these HNSDK components in mind. Switch PC Manager back to normal mode beforehand—see the next question.
 </details>
 
 <details>
@@ -194,7 +194,7 @@ To remove only the **privileged task**, run `HonorMagicBookHelper.exe --uninstal
 
 ## Known limitations
 
-- **Limited tested models**: Tested in full only on HONOR MagicBook Pro 14 2026 (`ZQC-P`, BIOS 1.12); feature support on other models depends on BIOS.
+- **Limited tested models**: tested in full on the HONOR WIN H7 (`NWB2-G`, Core Ultra 7 251HX + RTX 5060, BIOS 3.06) (basic BIOS interfaces were also verified earlier on the MagicBook Pro 14 2026 `ZQC-P`); support on other models depends on each BIOS/EC and installed driver/HNSDK configuration, and the app shows or hides features through runtime probing.
 - **Hardware hotkeys and camera/microphone mute**: depends on the firmware `OemWMIEvent` class and HONOR's camera privacy filter driver (`ASvidDMFT`); when the event class, driver or permissions are missing the corresponding cards are hidden, and Fn+P is not software-remappable. Fn lock, touchpad gestures and Windows key lock are unaffected.
 - **Colour modes, screen modes and natural light**: 3D LUT colour modes and e-book/comfort screen modes need the Intel IGCL 3D LUT pipeline (`ControlLib.dll`) and are hidden when unavailable (for example on NVIDIA discrete-only setups); AMD machines use the ADL white-point backend for eye-care colour temperature; natural light needs readable internal brightness WMI. Eye comfort has no effect while HDR or Windows automatic colour management is on, and the page shows the active state.
 - **Power-mode auto-switch and alerts**: auto-switching applies only while Windows uses the Balanced power plan; low-battery and low-power-charger alerts depend on battery/charger readings and do not raise false alarms when charger wattage is unreadable.
@@ -286,7 +286,7 @@ The output binary is `dist\HonorMagicBookHelper.exe`. Alternatively run `cargo b
 
 The workspace is split into `honor-core` (Windows-free protocol, settings and state), `honor-platform` (Win32/WMI, privileged task, sensors and `OemWMIEvent`), `honor-devices` (display, colour pipeline, eye care, touch, hooks and wallpaper), `honor-audio` (audio backends), `honor-net` (self-update and driver catalogue) and `honor-app` (backend, events/background services, native Win32 tray and GDI+ panel host).
 
-- **Model compatibility & issues**: [Issues](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues) and Pull Requests are welcome. When reporting compatibility on another MagicBook model, please run the **hardware compatibility self-test** on the Settings page and attach the report.
+- **Model compatibility & issues**: [Issues](https://github.com/nanji0710/Honor-Control/issues) and Pull Requests are welcome. When reporting compatibility on another MagicBook model, please run the **hardware compatibility self-test** on the Settings page and attach the report.
 - Code conventions, architecture rules, and commit workflow: [`AGENTS.md`](AGENTS.md) (in Chinese).
 - Version history: [`RELEASE_NOTES.md`](RELEASE_NOTES.md).
 

@@ -135,7 +135,7 @@ foreach ($flag in @(
 # ---------------------------------------------------------------------------
 $allRs = Get-ChildItem (Join-Path $root 'crates') -Recurse -Include *.rs
 Assert-True ($null -eq ($allRs | Select-String -Pattern '\.unwrap\(\)' -SimpleMatch:$false | Where-Object { $_.Path -match 'src\\(main|backend|headless|services)\.rs' } | Select-Object -First 1)) 'startup/headless paths must not unwrap untrusted input'
-Assert-Contains 'crates\honor-net\src\update.rs' 'api.github.com/repos/rd-zzzz/Honor-MagicBook-Helper/releases/latest' 'GitHub release endpoint'
+Assert-Contains 'crates\honor-net\src\update.rs' 'api.github.com/repos/nanji0710/Honor-Control/releases/latest' 'GitHub release endpoint'
 Assert-True ((Get-Content (Join-Path $root 'Cargo.toml') -Raw).Contains('license = "MIT"')) 'workspace license must stay MIT'
 Assert-True ((Get-Content (Join-Path $root 'LICENSE') -Raw).Contains('Wintego')) 'LICENSE must retain the Wintego copyright'
 $manifest = Get-Content (Join-Path $root 'Cargo.toml') -Raw

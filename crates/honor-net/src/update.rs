@@ -21,16 +21,16 @@ use crate::proxy::{self, SystemProxyRoute};
 /// Startup argument for the new build: wait for the previous process to exit.
 pub const RESTART_ARGUMENT: &str = "--restart-after";
 
-pub const REPOSITORY: &str = "rd-zzzz/Honor-MagicBook-Helper";
+pub const REPOSITORY: &str = "nanji0710/Honor-Control";
 pub const ASSET_NAME: &str = "HonorMagicBookHelper.exe";
 pub const USER_AGENT_VALUE: &str = "HonorMagicBookHelper/1.0";
 pub const ACCEPT_VALUE: &str = "application/vnd.github+json";
 
 pub const LATEST_RELEASE_API_URL: &str =
-    "https://api.github.com/repos/rd-zzzz/Honor-MagicBook-Helper/releases/latest";
+    "https://api.github.com/repos/nanji0710/Honor-Control/releases/latest";
 pub const LATEST_RELEASE_PAGE_URL: &str =
-    "https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/latest";
-pub const RELEASES_PAGE_URL: &str = "https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases";
+    "https://github.com/nanji0710/Honor-Control/releases/latest";
+pub const RELEASES_PAGE_URL: &str = "https://github.com/nanji0710/Honor-Control/releases";
 
 /// GitHub hosts that may serve the release asset bytes (the API answer names github.com, the
 /// redirect that serves bytes goes to one of the asset stores).
@@ -1611,10 +1611,10 @@ mod tests {
             "tag_name": "v2.24.0",
             "draft": false,
             "prerelease": false,
-            "html_url": "https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/tag/v2.24.0",
+            "html_url": "https://github.com/nanji0710/Honor-Control/releases/tag/v2.24.0",
             "assets": [{
                 "name": "HonorMagicBookHelper.exe",
-                "browser_download_url": "https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/download/v2.24.0/HonorMagicBookHelper.exe",
+                "browser_download_url": "https://github.com/nanji0710/Honor-Control/releases/download/v2.24.0/HonorMagicBookHelper.exe",
                 "size": 2 * 1024 * 1024,
                 "digest": format!("sha256:{SAMPLE_HASH}"),
             }]
@@ -1648,7 +1648,7 @@ mod tests {
 
     #[test]
     fn release_asset_validation_golden_cases() {
-        let url = "https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/download/v2.24.0/HonorMagicBookHelper.exe";
+        let url = "https://github.com/nanji0710/Honor-Control/releases/download/v2.24.0/HonorMagicBookHelper.exe";
         assert!(is_valid_release_asset(
             Some("v2.24.0"),
             Some("HonorMagicBookHelper.exe"),
@@ -1659,7 +1659,7 @@ mod tests {
         assert!(!is_valid_release_asset(
             Some("v2.24.0"),
             Some("HonorMagicBookHelper.exe"),
-            Some("https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/download/v1.0.0/HonorMagicBookHelper.exe"),
+            Some("https://github.com/nanji0710/Honor-Control/releases/download/v1.0.0/HonorMagicBookHelper.exe"),
             1024 * 1024,
             Some(SAMPLE_HASH)
         ));
@@ -1680,7 +1680,7 @@ mod tests {
         assert!(!is_valid_release_asset(
             Some("v2.24.0/../evil"),
             Some("HonorMagicBookHelper.exe"),
-            Some("https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/download/v2.24.0/../evil/HonorMagicBookHelper.exe"),
+            Some("https://github.com/nanji0710/Honor-Control/releases/download/v2.24.0/../evil/HonorMagicBookHelper.exe"),
             1024 * 1024,
             Some(SAMPLE_HASH)
         ));

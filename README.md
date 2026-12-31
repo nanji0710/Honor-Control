@@ -1,14 +1,14 @@
 # Honor Control — 荣耀电脑管家的轻量开源替代
 
-[![最新版本](https://img.shields.io/github/v/release/rd-zzzz/Honor-MagicBook-Helper?label=%E4%B8%8B%E8%BD%BD)](https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/latest)
-[![下载量](https://img.shields.io/github/downloads/rd-zzzz/Honor-MagicBook-Helper/total)](https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases)
-[![构建状态](https://github.com/rd-zzzz/Honor-MagicBook-Helper/actions/workflows/build.yml/badge.svg)](https://github.com/rd-zzzz/Honor-MagicBook-Helper/actions/workflows/build.yml)
+[![最新版本](https://img.shields.io/github/v/release/nanji0710/Honor-Control?label=%E4%B8%8B%E8%BD%BD)](https://github.com/nanji0710/Honor-Control/releases/latest)
+[![下载量](https://img.shields.io/github/downloads/nanji0710/Honor-Control/total)](https://github.com/nanji0710/Honor-Control/releases)
+[![构建状态](https://github.com/nanji0710/Honor-Control/actions/workflows/build.yml/badge.svg)](https://github.com/nanji0710/Honor-Control/actions/workflows/build.yml)
 [![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%20%7C%2011%20x64-blue)](#系统要求)
 [![协议](https://img.shields.io/badge/%E5%8D%8F%E8%AE%AE-MIT-green)](LICENSE)
 
 **简体中文** | [English](README.en.md) | [Русский](README.ru.md)
 
-**Honor Control**（界面与窗口显示名称；可执行文件、计划任务、注册表与数据目录仍沿用 `HonorMagicBookHelper` 旧名以兼容升级与已有任务绑定）直接调用笔记本 BIOS 接口来管理荣耀 MagicBook 的日常硬件设置（充电上限、键盘背光、智能/高能/狂战性能模式、显卡模式、风扇噪音模式与档位、GPU 超频、刷新率、护眼与色彩模式、触控板、音频及驱动更新），**不需要安装荣耀电脑管家**（电脑管家软件级调度不在内）。本项目基于 [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper) 开发，硬件接口与托盘框架来自上游；当前版本使用 Rust 工作区与原生 Win32/GDI+ 控制面板重写，不依赖 WebView2。
+**Honor Control**（界面与窗口显示名称；可执行文件、计划任务、注册表与数据目录仍沿用 `HonorMagicBookHelper` 旧名以兼容升级与已有任务绑定）直接调用笔记本 BIOS 接口来管理荣耀笔记本的日常硬件设置（充电上限、键盘背光、智能/高能/狂战性能模式、显卡模式、风扇噪音模式与档位、GPU 超频、CPU 功耗限制、刷新率、护眼与色彩模式、触控板、音频及驱动更新）。**基础 BIOS/EC 控制不依赖运行荣耀电脑管家**；HNSDK 相关能力（风扇档位、CPU 功耗限制、GPU 超频、自定义调参）会读取本机已安装的荣耀 HunterCamp/HNSDK 与配置，未安装或未启用时自动隐藏对应卡片。本项目基于 [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper) 开发，硬件接口与托盘框架来自上游；当前版本使用 Rust 工作区与原生 Win32/GDI+ 控制面板重写，不依赖 WebView2。
 
 - **免安装**：单个 `HonorMagicBookHelper.exe`，没有安装程序，不依赖 .NET 运行时，也不需要 WebView2 Runtime 或任何随附 DLL。
 - **轻量**：只有一个托盘进程和一个按需创建的 Win32 原生控制面板；关闭面板后窗口和 GDI+ 资源会被释放，托盘空闲内存通常在数 MB 以内，没有常驻后台服务或 Chromium 子进程。
@@ -16,7 +16,7 @@
 - **不收集数据**：无遥测，只在检查更新和查询驱动时联网，详见[联网与隐私](#联网与隐私)。
 
 > [!NOTE]
-> **适用范围与提示**：本程序为非官方开源工具，与荣耀（HONOR）无关。目前仅在 **荣耀 MagicBook Pro 14 2026（`ZQC-P`，BIOS 1.12）** 上完整测试过；硬件设置由主板 BIOS/EC 执行，其他机型的可用项取决于各自 BIOS，请按需评估使用。欢迎在控制面板「设置」页运行硬件兼容性自检，并通过 [Issues](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues) 反馈机型兼容性。
+> **适用范围与提示**：本程序为非官方开源工具，与荣耀（HONOR）无关。目前已在 **荣耀 WIN H7（`NWB2-G`，Core Ultra 7 251HX + RTX 5060，BIOS 3.06）** 上完整验证（性能模式、BIOS 能力探测、HNSDK 调优、2026 款 33 字节触控板、显示/音频探测等）；其他荣耀机型的可用项由运行时能力探测自动决定，支持度取决于各自 BIOS/EC 与已安装的驱动/HNSDK 配置，请按需评估使用。欢迎在控制面板「设置」页运行硬件兼容性自检，并通过 [Issues](https://github.com/nanji0710/Honor-Control/issues) 反馈机型兼容性。
 
 ## 目录
 
@@ -58,12 +58,12 @@
 
 - Windows 10 或 11（x64）
 
-- 荣耀 MagicBook 系列笔记本
-- **不需要**荣耀电脑管家。若已安装，建议卸载主程序（荣耀驱动可保留），否则两者会同时响应硬件设置。
+- 荣耀笔记本（MagicBook / WIN 系列等；已在荣耀 WIN H7 `NWB2-G` 上完整验证）
+- **不依赖运行荣耀电脑管家**：基础 BIOS/EC 功能可脱离电脑管家使用；如果已安装电脑管家，建议停用或卸载其主程序与后台服务（荣耀驱动保留），避免两者同时响应硬件设置。HNSDK 相关功能（风扇档位、CPU 功耗限制、GPU 超频、自定义调参）需要保留/安装荣耀 HunterCamp 提供的 `HNSDK.dll`、`OS2SOCService.dll` 与 XML 配置，缺少时对应卡片会自动隐藏。
 
 ### 安装与运行
 
-1. 从[最新发布版本](https://github.com/rd-zzzz/Honor-MagicBook-Helper/releases/latest)下载 `HonorMagicBookHelper.exe`。
+1. 从[最新发布版本](https://github.com/nanji0710/Honor-Control/releases/latest)下载 `HonorMagicBookHelper.exe`。
 2. 双击运行，系统托盘会出现图标。
 3. 左键单击托盘图标打开控制面板，右键打开托盘菜单。首次启动会默认开启**开机自启动**，可在设置页随时关闭。
 
@@ -125,9 +125,9 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 <summary><b>需要保留荣耀电脑管家吗？</b></summary>
 <br>
 
-不需要。建议卸载主程序和后台服务、只保留荣耀驱动；两者同时运行会争抢同一套硬件控制，可能导致功能键失灵或指示灯状态错乱。卸载后，狂战（HUNTER）模式、显卡模式与风扇噪音模式可以继续在本程序的「电池与性能」页切换；如果机型固件拒绝这些写入，再回到电脑管家操作。
+基础 BIOS/EC 功能不需要电脑管家运行，可以卸载主程序和后台服务、只保留荣耀驱动；两者同时运行可能争抢同一套硬件控制，导致功能键失灵或指示灯状态错乱。狂战（HUNTER）模式、显卡模式与风扇噪音模式可以继续在本程序的「电池与性能」页切换；如果机型固件拒绝这些写入，再回到电脑管家操作。
 
-如果暂时不想卸载，可以先在「荣耀服务」页停用其后台服务试用。停用或卸载前建议先在电脑管家里切回普通模式，原因见下一条。
+HNSDK 相关功能（风扇档位、CPU 功耗限制、GPU 超频、自定义调参）需要保留系统已安装的荣耀 HunterCamp/HNSDK（`HNSDK.dll`、`OS2SOCService.dll` 及 XML 配置），部分机型还需要 HunterCampService 运行；卸载或停用这些组件后，对应卡片会按运行时探测自动隐藏或写入失败。如果暂时不想卸载电脑管家，可以先在「荣耀服务」页停用其后台服务试用；停用或卸载前建议先在电脑管家里切回普通模式，原因见下一条。
 </details>
 
 <details>
@@ -195,9 +195,9 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 
 ## 已知限制
 
-- **已测试机型有限**：目前仅在荣耀 MagicBook Pro 14 2026（`ZQC-P`，BIOS 1.12）上完整验证，其他机型的支持度取决于 BIOS。
+- **已测试机型有限**：目前主要在荣耀 WIN H7（`NWB2-G`，Core Ultra 7 251HX + RTX 5060，BIOS 3.06）上完整验证（基础 BIOS 接口也曾在 MagicBook Pro 14 2026 `ZQC-P` 上验证）；其他机型的支持度取决于各自 BIOS/EC 与已安装的驱动/HNSDK 配置，程序会按运行时探测自动显示或隐藏功能。
 - **硬件功能键与摄像头/麦克风静音**：依赖固件 `OemWMIEvent` 类与荣耀摄像头隐私过滤驱动（`ASvidDMFT`）；缺少事件类、驱动或权限时对应卡片自动隐藏，Fn+P 不提供软件重映射。Fn 锁定、触控板手势与 Windows 键禁用不受影响。
-- **色彩模式、显示模式与类自然光**：3D LUT 色彩模式与电子书/舒视显示需要 Intel IGCL 3D LUT 管线（`ControlLib.dll`）或 AMD ADL 白点后端，在 NVIDIA 独显直连等环境不可用时会自动隐藏；类自然光需要内部亮度 WMI 可读。开启 HDR 或 Windows 自动色彩管理时护眼模式不生效，页面会提示当前状态。
+- **色彩模式、显示模式与类自然光**：3D LUT 色彩模式与电子书/舒视显示需要 Intel IGCL 3D LUT 管线（`ControlLib.dll`），在 NVIDIA 独显直连等环境不可用时会自动隐藏；AMD 平台护眼色温使用 ADL 白点后端；类自然光需要内部亮度 WMI 可读。开启 HDR 或 Windows 自动色彩管理时护眼模式不生效，页面会提示当前状态。
 - **电源模式自动切换与提醒**：自动切换仅在 Windows 使用「平衡」电源计划时生效；低电量与低功率充电器提醒依赖电池/充电器读数，充电器功率不可读时不会误报。
 - **不包含「好屏养护」与「AI 离焦护眼」**：前者在测试机型上电脑管家本身亦未提供，后者需常驻全屏进程，不符合本程序无常驻后台的定位。
 - **TurboX 软件侧调度**：停用或卸载电脑管家后，底层 BIOS/EC 与 Intel IPF/DTT 仍正常运行，但上层软件级场景省电策略会停止，详见[常见问题](#常见问题)。
@@ -287,7 +287,7 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 
 代码分为 `honor-core`（无 Windows 依赖的协议、设置与状态）、`honor-platform`（Win32/WMI、特权任务、传感器与 `OemWMIEvent`）、`honor-devices`（显示、色彩管线、护眼、触控、钩子与壁纸）、`honor-audio`（音频后端）、`honor-net`（自更新与驱动目录）和 `honor-app`（后端、事件/后台服务、原生 Win32 托盘与 GDI+ 面板宿主）。
 
-- **反馈机型兼容性 / 提 Issue**：欢迎提交 [Issue](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues) 或 Pull Request。反馈新机型支持情况时，建议在面板「设置」页运行一次**硬件兼容性自检**并附上报告。
+- **反馈机型兼容性 / 提 Issue**：欢迎提交 [Issue](https://github.com/nanji0710/Honor-Control/issues) 或 Pull Request。反馈新机型支持情况时，建议在面板「设置」页运行一次**硬件兼容性自检**并附上报告。
 - 代码约定、架构规则与提交流程见 [`AGENTS.md`](AGENTS.md)。
 - 版本历史见 [`RELEASE_NOTES.md`](RELEASE_NOTES.md)。
 
