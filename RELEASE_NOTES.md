@@ -1,3 +1,11 @@
+## Honor Control 3.3.2
+
+Fixed:
+
+- Natural light now reports a real result: enabling only returns applied when the brightness rhythm actually starts and the current brightness is within the supported 53–92% range (with AC power or at least 60% battery); otherwise the setting rolls back to off and the UI shows the real reason instead of a false "applied".
+- The backlight schedule level now accepts **Off** (关) alongside Low/High; `Off` is persisted and honoured by the schedule instead of being normalized to Low, so it can be selected in the segmented control.
+- Keyboard & touch page layout: the Windows key card is now placed in the right column at the same row as the Fn & function-key card, keeping both cards aligned at the top.
+
 ## Honor Control 3.3.1
 
 Fixed:

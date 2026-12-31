@@ -1124,11 +1124,6 @@ fn device_json(snapshot: &HardwareSensorSnapshot, fresh: bool, sys: &system::Sys
     let schedule_off = store::read_u32(keys::BACKLIGHT_OFF_HOUR).unwrap_or(6).min(23);
     let schedule_level = store::read_enum::<CoreBacklight>(keys::BACKLIGHT_SCHEDULE_LEVEL)
         .unwrap_or(CoreBacklight::Low);
-    let schedule_level = if schedule_level == CoreBacklight::Off {
-        CoreBacklight::Low
-    } else {
-        schedule_level
-    };
 
     let win_key_lock = store::read_string(keys::WIN_KEY_LOCK_MODE)
         .and_then(|text| honor_core::settings::WinKeyLockMode::parse(&text))
@@ -1528,7 +1523,7 @@ fn stop_natural_light_rhythm() {
     }
 }
 
-fn sync_natural_light_rhythm(start: bool, force_read: bool) {
+fn sync_natural_light_rhythm(start: bool, force_read: bool) -> Result<(), String> {
     let enabled = store::bool_default_false(keys::EYE_CARE_NATURAL_LIGHT);
     let mutex = NATURAL_LIGHT_RHYTHM.get_or_init(|| Mutex::new(BrightnessRhythm::new()));
     let mut rhythm = mutex
@@ -1538,7 +1533,7 @@ fn sync_natural_light_rhythm(start: bool, force_read: bool) {
         if rhythm.is_active() {
             rhythm.stop();
         }
-        return;
+        return Ok(());
     }
     let now = monotonic_ms();
     if force_read && rhythm.is_active() {
@@ -1546,21 +1541,30 @@ fn sync_natural_light_rhythm(start: bool, force_read: bool) {
     }
     if start || !rhythm.is_active() {
         if !rhythm.start(now) {
-            log::error(
-                "Could not start the natural-light brightness rhythm: the display brightness is unavailable.",
-            );
-            return;
+            return Err("Brightness control is unavailable on this display.".to_string());
+        }
+        let baseline = rhythm.baseline();
+        if baseline < eyecare::RHYTHM_MIN_BRIGHTNESS
+            || baseline >= eyecare::RHYTHM_MAX_BRIGHTNESS
+        {
+            rhythm.stop();
+            return Err(format!(
+                "Natural light only runs when display brightness is between {}% and {}% (current {}%).",
+                eyecare::RHYTHM_MIN_BRIGHTNESS,
+                eyecare::RHYTHM_MAX_BRIGHTNESS - 1,
+                baseline
+            ));
         }
     }
     let tick = rhythm.tick_system(now);
     match tick.outcome {
         RhythmTickOutcome::ReadFailed => {
-            log::error("The natural-light brightness rhythm could not read the display brightness.");
+            Err("Could not read the display brightness.".to_string())
         }
         RhythmTickOutcome::WriteFailed => {
-            log::error("The display rejected a natural-light brightness adjustment.");
+            Err("The display rejected the natural-light brightness adjustment.".to_string())
         }
-        _ => {}
+        _ => Ok(()),
     }
 }
 
@@ -1608,7 +1612,9 @@ pub fn check_eye_care_schedule() {
             }
         }
     }
-    sync_natural_light_rhythm(false, false);
+    if let Err(error) = sync_natural_light_rhythm(false, false) {
+        log::error(&format!("Natural-light rhythm tick failed: {error}"));
+    }
 }
 
 /// Restores the driver colour pipeline and eye-care tone backends on clean exit.
@@ -1649,7 +1655,10 @@ fn restore_eye_care_startup() {
         ));
     }
     if store::bool_default_false(keys::EYE_CARE_NATURAL_LIGHT) {
-        sync_natural_light_rhythm(true, false);
+        if let Err(error) = sync_natural_light_rhythm(true, false) {
+            log::error(&format!("Could not start natural light on startup: {error}"));
+            store::write_bool(keys::EYE_CARE_NATURAL_LIGHT, false);
+        }
     }
 }
 
@@ -2011,7 +2020,6 @@ pub fn check_backlight_schedule() {
     };
     let desired = if active {
         store::read_enum::<CoreBacklight>(keys::BACKLIGHT_SCHEDULE_LEVEL)
-            .filter(|level| *level != CoreBacklight::Off)
             .unwrap_or(CoreBacklight::Low)
             .as_str()
     } else {
@@ -2616,11 +2624,6 @@ impl Backend {
                     .and_then(value_string)
                     .and_then(|text| CoreBacklight::parse(&text))
                 {
-                    let level = if level == CoreBacklight::Off {
-                        CoreBacklight::Low
-                    } else {
-                        level
-                    };
                     store::write_enum(keys::BACKLIGHT_SCHEDULE_LEVEL, level);
                 }
                 Ok(ExecResult::Applied(None))
@@ -2849,7 +2852,12 @@ impl Backend {
                 }
                 store::write_bool(keys::EYE_CARE_NATURAL_LIGHT, enabled);
                 if enabled {
-                    sync_natural_light_rhythm(true, true);
+                    if let Err(error) = sync_natural_light_rhythm(true, true) {
+                        store::write_bool(keys::EYE_CARE_NATURAL_LIGHT, false);
+                        stop_natural_light_rhythm();
+                        invalidate_display_cache();
+                        return Ok(ExecResult::failed(error));
+                    }
                 } else {
                     stop_natural_light_rhythm();
                 }

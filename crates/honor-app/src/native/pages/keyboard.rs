@@ -173,6 +173,52 @@ pub fn build(
         left_w,
         mouse,
         |b| {
+            if cap_fn_lock || cap_hotkeys {
+                b.card(|c| {
+                    let title = c.t("keyboard.fn.title");
+                    let meta = c.t("keyboard.fn.meta");
+                    c.card_head("sync", "blue", &title, Some(&meta));
+                    if cap_fn_lock {
+                        let mut options = Vec::new();
+                        for mode in FN_MODES {
+                            let label = c.t(&format!("fnlock.{mode}"));
+                            options.push(seg(
+                                &label,
+                                fn_lock.as_str() == mode,
+                                Some(cmd_action(
+                                    cmd::KEYBOARD_SET_FN_LOCK,
+                                    json!(mode),
+                                    "fn",
+                                )),
+                            ));
+                        }
+                        c.segmented(&options, false);
+                        let note = c.t("keyboard.fn.note");
+                        c.note(&note);
+                    }
+                    if cap_hotkeys {
+                        let hotkeys_title = c.t("keyboard.hotkeys.title");
+                        c.sub_label(&hotkeys_title);
+                        for (key, action) in &hotkeys {
+                            let key_label = c.t(&format!("hotkeys.key.{key}"));
+                            let default_title = c.t(&format!("hotkeys.default.{key}"));
+                            let action_label = c.t(&format!("hotkey.action.{action}"));
+                            hotkey_row(
+                                c,
+                                &key_label,
+                                &default_title,
+                                &action_label,
+                                Action::HotkeySelect(*key),
+                            );
+                        }
+                        let note = c.t("keyboard.hotkeys.note");
+                        c.note(&note);
+                    }
+                    c.status_line("fn");
+                    c.status_line("hotkeys");
+                });
+            }
+
             if cap_backlight {
                 b.card(|c| {
                     let title = c.t("keyboard.backlight.title");
@@ -319,52 +365,20 @@ pub fn build(
                 });
             }
 
-            if cap_fn_lock || cap_hotkeys {
-                b.card(|c| {
-                    let title = c.t("keyboard.fn.title");
-                    let meta = c.t("keyboard.fn.meta");
-                    c.card_head("sync", "blue", &title, Some(&meta));
-                    if cap_fn_lock {
-                        let mut options = Vec::new();
-                        for mode in FN_MODES {
-                            let label = c.t(&format!("fnlock.{mode}"));
-                            options.push(seg(
-                                &label,
-                                fn_lock.as_str() == mode,
-                                Some(cmd_action(
-                                    cmd::KEYBOARD_SET_FN_LOCK,
-                                    json!(mode),
-                                    "fn",
-                                )),
-                            ));
-                        }
-                        c.segmented(&options, false);
-                        let note = c.t("keyboard.fn.note");
-                        c.note(&note);
-                    }
-                    if cap_hotkeys {
-                        let hotkeys_title = c.t("keyboard.hotkeys.title");
-                        c.sub_label(&hotkeys_title);
-                        for (key, action) in &hotkeys {
-                            let key_label = c.t(&format!("hotkeys.key.{key}"));
-                            let default_title = c.t(&format!("hotkeys.default.{key}"));
-                            let action_label = c.t(&format!("hotkey.action.{action}"));
-                            hotkey_row(
-                                c,
-                                &key_label,
-                                &default_title,
-                                &action_label,
-                                Action::HotkeySelect(*key),
-                            );
-                        }
-                        let note = c.t("keyboard.hotkeys.note");
-                        c.note(&note);
-                    }
-                    c.status_line("fn");
-                    c.status_line("hotkeys");
-                });
-            }
+        },
+    );
 
+    let (right_cmds, right_hits, right_bottom) = region(
+        gfx,
+        theme,
+        lang,
+        "keyboard",
+        statuses,
+        right_x,
+        top,
+        right_w,
+        mouse,
+        |b| {
             if cap_winkey {
                 b.card(|c| {
                     let title = c.t("keyboard.winkey.title");
@@ -405,20 +419,7 @@ pub fn build(
                     c.status_line("winkey");
                 });
             }
-        },
-    );
 
-    let (right_cmds, right_hits, right_bottom) = region(
-        gfx,
-        theme,
-        lang,
-        "keyboard",
-        statuses,
-        right_x,
-        top,
-        right_w,
-        mouse,
-        |b| {
             if cap_touchpad && any_gesture {
                 b.card(|c| {
                     let title = c.t("touch.gestures.title");
