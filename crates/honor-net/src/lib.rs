@@ -4,6 +4,7 @@
 //! C# implementation's HTTP helpers or its Windows-only WMI classes. Pure validation and
 //! parsing functions are public so they can be unit-tested without a network or hardware.
 
+pub mod catalog_match;
 pub mod drivers;
 pub mod proxy;
 pub mod update;

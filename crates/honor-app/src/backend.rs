@@ -1,7 +1,7 @@
 //! Tauri backend: JSON state assembly and command execution.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use honor_core::battery::{self, BatteryProtectionMode};
@@ -22,6 +22,7 @@ use honor_platform::gpu::{self, GpuMode};
 use honor_platform::privileged::{self, CommandOutcome, Elevation, PrivilegedTaskState};
 use honor_platform::shell;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::hardware;
@@ -52,9 +53,10 @@ impl Backend {
     }
 }
 
-static HN_PROBE_CACHE: OnceLock<Mutex<Option<HnProbe>>> = OnceLock::new();
-static BIOS_PROBE_CACHE: OnceLock<Mutex<Option<honor_platform::sensors::BiosProbe>>> =
-    OnceLock::new();
+static CAPABILITY_SNAPSHOT: OnceLock<Mutex<Option<CapabilitySnapshot>>> = OnceLock::new();
+const CAPABILITY_FILE: &str = "capability-snapshot.json";
+const CAPABILITY_SNAPSHOT_VERSION: u32 = 1;
+const CAPABILITY_TRANSIENT_RETRY_SECONDS: u64 = 30;
 
 pub fn capabilities_json() -> Value {
     let hnsdk = hnsdk_probe();
@@ -201,7 +203,8 @@ fn display_capabilities() -> DisplayCapabilities {
     value
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct HnProbe {
     available: bool,
     fan_level: bool,
@@ -219,11 +222,280 @@ struct HnProbe {
     resolved_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PerformanceWriteEvidence {
+    #[default]
+    None,
+    Confirmed,
+    Rejected,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BiosSnapshotRecord {
+    probe: honor_platform::sensors::BiosProbe,
+    checked_at: u64,
+    last_attempt_at: u64,
+    complete: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HnsdkSnapshotRecord {
+    probe: HnProbe,
+    checked_at: u64,
+    last_attempt_at: u64,
+    complete: bool,
+}
+
+/// Unified read/write capability snapshot, separate from the legacy
+/// `SensorSnapshot`. It is keyed by the machine/BIOS fingerprint so a model
+/// or BIOS change invalidates stale capability evidence, and transient probe
+/// failures stay retryable instead of hiding features permanently.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CapabilitySnapshot {
+    version: u32,
+    fingerprint: String,
+    updated_at: u64,
+    #[serde(default)]
+    bios: Option<BiosSnapshotRecord>,
+    #[serde(default)]
+    hnsdk: Option<HnsdkSnapshotRecord>,
+    #[serde(default)]
+    performance_write: PerformanceWriteEvidence,
+    #[serde(default)]
+    last_error: Option<String>,
+}
+
+impl CapabilitySnapshot {
+    fn new(fingerprint: String, now: u64) -> Self {
+        Self {
+            version: CAPABILITY_SNAPSHOT_VERSION,
+            fingerprint,
+            updated_at: now,
+            bios: None,
+            hnsdk: None,
+            performance_write: PerformanceWriteEvidence::None,
+            last_error: None,
+        }
+    }
+}
+
+fn capability_snapshot_path() -> std::path::PathBuf {
+    log::data_dir().join(CAPABILITY_FILE)
+}
+
+fn normalize_identity_part(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("To be filled by O.E.M.")
+        || trimmed.eq_ignore_ascii_case("Default string")
+        || trimmed.eq_ignore_ascii_case("Unknown")
+    {
+        return "UNKNOWN".to_string();
+    }
+    trimmed
+        .replace('|', "_")
+        .replace('~', "_")
+        .replace(['\r', '\n'], " ")
+        .to_ascii_uppercase()
+}
+
+/// Model/BIOS identity used to invalidate cached capability evidence.
+fn current_hardware_fingerprint() -> String {
+    static FINGERPRINT: OnceLock<String> = OnceLock::new();
+    FINGERPRINT
+        .get_or_init(|| {
+            let info = crate::drivers::read_machine_info();
+            [
+                normalize_identity_part(&info.model),
+                normalize_identity_part(&info.bios_version),
+                normalize_identity_part(&info.device_type_ex),
+                normalize_identity_part(&info.c_version),
+            ]
+            .join("~")
+        })
+        .clone()
+}
+
+fn load_capability_snapshot_file(fingerprint: &str) -> Option<CapabilitySnapshot> {
+    let text = std::fs::read_to_string(capability_snapshot_path()).ok()?;
+    let snapshot: CapabilitySnapshot = serde_json::from_str(&text).ok()?;
+    if snapshot.version != CAPABILITY_SNAPSHOT_VERSION
+        || snapshot.fingerprint != fingerprint
+        || snapshot.fingerprint.is_empty()
+    {
+        return None;
+    }
+    Some(snapshot)
+}
+
+fn ensure_capability_snapshot<'a>(
+    slot: &'a mut Option<CapabilitySnapshot>,
+) -> &'a mut CapabilitySnapshot {
+    let fingerprint = current_hardware_fingerprint();
+    let now = unix_now_seconds();
+    let needs_load = slot.is_none();
+    if needs_load {
+        *slot = load_capability_snapshot_file(&fingerprint);
+    } else if slot
+        .as_ref()
+        .map(|snapshot| snapshot.fingerprint != fingerprint)
+        .unwrap_or(true)
+    {
+        *slot = None;
+    }
+    slot.get_or_insert_with(|| CapabilitySnapshot::new(fingerprint, now))
+}
+
+fn write_capability_snapshot(snapshot: &CapabilitySnapshot) {
+    let _ = std::fs::create_dir_all(log::data_dir());
+    if let Ok(text) = serde_json::to_string(snapshot) {
+        let _ = std::fs::write(capability_snapshot_path(), text);
+    }
+}
+
+fn bios_probe_is_complete(probe: &honor_platform::sensors::BiosProbe) -> bool {
+    if probe.interface == Some(false) {
+        return true;
+    }
+    probe.interface.is_some()
+        && probe.performance_mode.is_some()
+        && probe.battery_thresholds.is_some()
+        && probe.backlight_mode.is_some()
+        && probe.backlight_timeout.is_some()
+        && probe.fn_lock.is_some()
+        && probe.lid_open_power_on.is_some()
+        && probe.fan_read.is_some()
+        && probe.temperature_read.is_some()
+}
+
+fn bios_snapshot_valid(record: &BiosSnapshotRecord, now: u64) -> bool {
+    if record.complete {
+        now.saturating_sub(record.checked_at) < BIOS_PROBE_TTL_SECONDS
+    } else {
+        now.saturating_sub(record.last_attempt_at) < CAPABILITY_TRANSIENT_RETRY_SECONDS
+    }
+}
+
+fn hnsdk_snapshot_valid(record: &HnsdkSnapshotRecord, now: u64) -> bool {
+    if let Some(path) = &record.probe.resolved_path {
+        if !std::path::Path::new(path).is_file() {
+            return false;
+        }
+    }
+    if record.complete {
+        now.saturating_sub(record.checked_at) < HN_PROBE_TTL_SECONDS
+    } else {
+        now.saturating_sub(record.last_attempt_at) < CAPABILITY_TRANSIENT_RETRY_SECONDS
+    }
+}
+
+fn performance_write_evidence() -> PerformanceWriteEvidence {
+    let cache = CAPABILITY_SNAPSHOT.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = cache.lock() else {
+        return PerformanceWriteEvidence::None;
+    };
+    ensure_capability_snapshot(&mut guard).performance_write
+}
+
+/// Records whether a `0x0F04` performance-mode write was confirmed or
+/// explicitly rejected by the firmware, so capability exposure and automatic
+/// activation can avoid retrying a rejected path.
+pub fn record_performance_mode_write(applied: bool, message: Option<&str>) {
+    let cache = CAPABILITY_SNAPSHOT.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = cache.lock() else {
+        return;
+    };
+    let now = unix_now_seconds();
+    let snapshot = ensure_capability_snapshot(&mut guard);
+    let next = if applied {
+        Some(PerformanceWriteEvidence::Confirmed)
+    } else if message.is_some_and(|text| text.contains("BIOS rejected")) {
+        Some(PerformanceWriteEvidence::Rejected)
+    } else {
+        None
+    };
+    if let Some(evidence) = next {
+        snapshot.performance_write = evidence;
+        snapshot.updated_at = now;
+        write_capability_snapshot(snapshot);
+    }
+}
+
+pub fn capability_snapshot_fingerprint() -> String {
+    current_hardware_fingerprint()
+}
+
+pub fn capability_snapshot_summary() -> Vec<String> {
+    let now = unix_now_seconds();
+    let cache = CAPABILITY_SNAPSHOT.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = cache.lock() else {
+        return Vec::new();
+    };
+    let snapshot = ensure_capability_snapshot(&mut guard);
+    let mut lines = vec![format!("fingerprint={}", snapshot.fingerprint)];
+    match &snapshot.bios {
+        Some(entry) => {
+            let age = now.saturating_sub(entry.checked_at);
+            let state = if !entry.complete {
+                "transient"
+            } else if bios_snapshot_valid(entry, now) {
+                "fresh"
+            } else {
+                "stale"
+            };
+            lines.push(format!(
+                "bios: state={state} complete={} age={age}s interface={:?} performance={:?} raw={:?}",
+                entry.complete,
+                entry.probe.interface,
+                entry.probe.performance_mode,
+                entry.probe.performance_mode_raw
+            ));
+        }
+        None => lines.push("bios: not probed".to_string()),
+    }
+    match &snapshot.hnsdk {
+        Some(entry) => {
+            let age = now.saturating_sub(entry.checked_at);
+            let state = if !entry.complete {
+                "transient"
+            } else if hnsdk_snapshot_valid(entry, now) {
+                "fresh"
+            } else {
+                "stale"
+            };
+            lines.push(format!(
+                "hnsdk: state={state} complete={} age={age}s available={} path={}",
+                entry.complete,
+                entry.probe.available,
+                entry
+                    .probe
+                    .resolved_path
+                    .as_deref()
+                    .unwrap_or("not installed")
+            ));
+        }
+        None => lines.push("hnsdk: not probed".to_string()),
+    }
+    lines.push(format!(
+        "performanceWrite={:?}",
+        snapshot.performance_write
+    ));
+    if let Some(error) = &snapshot.last_error {
+        lines.push(format!("lastError={error}"));
+    }
+    lines
+}
+
 fn current_performance_modes() -> Vec<&'static str> {
     let hnsdk = hnsdk_probe();
     let bios = bios_probe();
     let bios_available = bios.interface != Some(false);
-    let perf_supported = bios.performance_mode.unwrap_or(bios_available);
+    let perf_supported = bios.performance_mode.unwrap_or(bios_available)
+        && performance_write_evidence() != PerformanceWriteEvidence::Rejected;
     supported_performance_modes(&hnsdk, &bios, perf_supported)
 }
 
@@ -351,81 +623,94 @@ fn unix_now_seconds() -> u64 {
 }
 
 fn hnsdk_probe() -> HnProbe {
-    let cache = HN_PROBE_CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = cache.lock() {
-        if let Some(probe) = guard.as_ref() {
-            return probe.clone();
-        }
-    }
-    let cache_path = log::data_dir().join("hnsdk-probe.json");
     let now = unix_now_seconds();
-    if let Ok(text) = std::fs::read_to_string(&cache_path) {
-        if let Ok(value) = serde_json::from_str::<Value>(&text) {
-            let checked = value.get("checkedAt").and_then(Value::as_u64).unwrap_or(0);
-            if now.saturating_sub(checked) < HN_PROBE_TTL_SECONDS {
-                if let Some(probe) = parse_hnsdk_probe(&value) {
-                    save_fan_level_hint(probe.fan_level_max);
-                    if let Ok(mut guard) = cache.lock() {
-                        *guard = Some(probe.clone());
-                    }
-                    return probe;
-                }
+    let cache = CAPABILITY_SNAPSHOT.get_or_init(|| Mutex::new(None));
+    let previous = {
+        let Ok(mut guard) = cache.lock() else {
+            return HnProbe::default();
+        };
+        let snapshot = ensure_capability_snapshot(&mut guard);
+        if let Some(entry) = snapshot.hnsdk.as_ref() {
+            if hnsdk_snapshot_valid(entry, now) {
+                save_fan_level_hint(entry.probe.fan_level_max);
+                return entry.probe.clone();
             }
         }
-    }
-    let probe = probe_hnsdk_process();
-    save_fan_level_hint(probe.fan_level_max);
-    let mut value = serde_json::to_value(probe_to_json(&probe)).unwrap_or_else(|_| json!({}));
-    if let Some(map) = value.as_object_mut() {
-        map.insert("version".to_string(), json!(3));
-        map.insert("checkedAt".to_string(), json!(now));
-    }
-    let _ = std::fs::create_dir_all(log::data_dir());
-    let _ = std::fs::write(&cache_path, value.to_string());
+        snapshot.hnsdk.as_ref().map(|entry| entry.probe.clone())
+    };
+    let candidates_present = gpu::hnsdk_candidate_paths_default()
+        .iter()
+        .any(|path| path.is_file());
+    let result = probe_hnsdk_process();
+    save_fan_level_hint(
+        result
+            .as_ref()
+            .map(|probe| probe.fan_level_max)
+            .unwrap_or(0),
+    );
     if let Ok(mut guard) = cache.lock() {
-        *guard = Some(probe.clone());
+        let snapshot = ensure_capability_snapshot(&mut guard);
+        match &result {
+            Ok(probe) => {
+                let complete = if candidates_present {
+                    probe.available
+                        && probe
+                            .resolved_path
+                            .as_deref()
+                            .is_some_and(|path| std::path::Path::new(path).is_file())
+                } else {
+                    !probe.available
+                };
+                snapshot.hnsdk = Some(HnsdkSnapshotRecord {
+                    probe: probe.clone(),
+                    checked_at: now,
+                    last_attempt_at: now,
+                    complete,
+                });
+                snapshot.last_error = None;
+            }
+            Err(error) => {
+                log::error(&format!("HNSDK capability probe failed: {error}"));
+                snapshot.hnsdk = Some(HnsdkSnapshotRecord {
+                    probe: previous.clone().unwrap_or_default(),
+                    checked_at: 0,
+                    last_attempt_at: now,
+                    complete: false,
+                });
+                snapshot.last_error = Some(error.clone());
+            }
+        }
+        snapshot.updated_at = now;
+        write_capability_snapshot(snapshot);
+        return snapshot
+            .hnsdk
+            .as_ref()
+            .map(|entry| entry.probe.clone())
+            .unwrap_or_default();
     }
-    probe
+    result.unwrap_or_else(|_| previous.unwrap_or_default())
 }
 
-fn probe_to_json(probe: &HnProbe) -> Value {
-    json!({
-        "available": probe.available,
-        "fanLevel": probe.fan_level,
-        "fanLevelEnable": probe.fan_level_enable,
-        "fanLevelMax": probe.fan_level_max,
-        "systemFan": probe.system_fan,
-        "highPerformanceMode": probe.high_performance_mode,
-        "hunterMode": probe.hunter_mode,
-        "modeFlagsAvailable": probe.mode_flags_available,
-        "basicTuning": probe.basic_tuning,
-        "cpuLimits": probe.cpu_limits,
-        "gpuOverclock": probe.gpu_overclock,
-        "supportMode": probe.support_mode,
-        "gpuName": probe.gpu_name,
-        "resolvedPath": probe.resolved_path,
-    })
-}
-
-fn probe_hnsdk_process() -> HnProbe {
+fn probe_hnsdk_process() -> Result<HnProbe, String> {
     if !gpu::hnsdk_candidate_paths_default()
         .iter()
         .any(|path| path.is_file())
     {
-        return HnProbe::default();
+        return Ok(HnProbe::default());
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return HnProbe::default();
-    };
-    let output = match std::process::Command::new(exe).arg("--probe-hnsdk").output() {
-        Ok(output) if output.status.success() => output,
-        _ => return HnProbe::default(),
-    };
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("cannot locate current executable: {error}"))?;
+    let output = std::process::Command::new(exe)
+        .arg("--probe-hnsdk")
+        .output()
+        .map_err(|error| format!("cannot start --probe-hnsdk: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("--probe-hnsdk exited with {}", output.status));
+    }
     let text = String::from_utf8_lossy(&output.stdout);
-    let Ok(value) = serde_json::from_str::<Value>(text.trim()) else {
-        return HnProbe::default();
-    };
-    parse_hnsdk_probe_unchecked(&value)
+    let value = serde_json::from_str::<Value>(text.trim())
+        .map_err(|error| format!("invalid --probe-hnsdk output: {error}"))?;
+    Ok(parse_hnsdk_probe_unchecked(&value))
 }
 
 fn parse_hnsdk_probe_unchecked(value: &Value) -> HnProbe {
@@ -441,69 +726,91 @@ fn parse_hnsdk_probe_unchecked(value: &Value) -> HnProbe {
 }
 
 /// Forgets cached HNSDK capabilities after hardware mode changes so the next
-/// state refresh re-queries the SDK.
+/// state refresh re-queries the SDK while keeping the BIOS part of the snapshot.
 pub fn invalidate_hnsdk_probe() {
-    if let Some(cache) = HN_PROBE_CACHE.get() {
+    let now = unix_now_seconds();
+    if let Some(cache) = CAPABILITY_SNAPSHOT.get() {
         if let Ok(mut guard) = cache.lock() {
-            *guard = None;
+            let snapshot = ensure_capability_snapshot(&mut guard);
+            snapshot.hnsdk = None;
+            snapshot.updated_at = now;
+            write_capability_snapshot(snapshot);
         }
     }
     let _ = std::fs::remove_file(log::data_dir().join("hnsdk-probe.json"));
 }
 
-fn parse_bios_probe(value: &Value) -> Option<honor_platform::sensors::BiosProbe> {
-    if value.get("version").and_then(Value::as_u64).unwrap_or(0) != 1 {
-        return None;
-    }
-    serde_json::from_value::<honor_platform::sensors::BiosProbe>(value.clone()).ok()
-}
-
 fn bios_probe() -> honor_platform::sensors::BiosProbe {
-    let cache = BIOS_PROBE_CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = cache.lock() {
-        if let Some(probe) = *guard {
-            return probe;
-        }
-    }
-    let cache_path = log::data_dir().join("bios-probe.json");
     let now = unix_now_seconds();
-    if let Ok(text) = std::fs::read_to_string(&cache_path) {
-        if let Ok(value) = serde_json::from_str::<Value>(&text) {
-            let checked = value.get("checkedAt").and_then(Value::as_u64).unwrap_or(0);
-            if now.saturating_sub(checked) < BIOS_PROBE_TTL_SECONDS {
-                if let Some(probe) = parse_bios_probe(&value) {
-                    if let Ok(mut guard) = cache.lock() {
-                        *guard = Some(probe);
-                    }
-                    return probe;
-                }
+    let cache = CAPABILITY_SNAPSHOT.get_or_init(|| Mutex::new(None));
+    let previous = {
+        let Ok(mut guard) = cache.lock() else {
+            return honor_platform::sensors::BiosProbe::default();
+        };
+        let snapshot = ensure_capability_snapshot(&mut guard);
+        if let Some(entry) = snapshot.bios.as_ref() {
+            if bios_snapshot_valid(entry, now) {
+                return entry.probe;
             }
         }
-    }
-    let probe = probe_bios_process();
-    let mut value = serde_json::to_value(probe).unwrap_or_else(|_| json!({}));
-    if let Some(map) = value.as_object_mut() {
-        map.insert("version".to_string(), json!(1));
-        map.insert("checkedAt".to_string(), json!(now));
-    }
-    let _ = std::fs::create_dir_all(log::data_dir());
-    let _ = std::fs::write(&cache_path, value.to_string());
+        snapshot.bios.as_ref().map(|entry| entry.probe)
+    };
+    let result = probe_bios_process();
     if let Ok(mut guard) = cache.lock() {
-        *guard = Some(probe);
+        let snapshot = ensure_capability_snapshot(&mut guard);
+        match result {
+            Ok(probe) => {
+                snapshot.bios = Some(BiosSnapshotRecord {
+                    probe,
+                    checked_at: now,
+                    last_attempt_at: now,
+                    complete: bios_probe_is_complete(&probe),
+                });
+                snapshot.last_error = None;
+            }
+            Err(error) => {
+                log::error(&format!("BIOS capability probe failed: {error}"));
+                snapshot.bios = Some(BiosSnapshotRecord {
+                    probe: previous.unwrap_or_default(),
+                    checked_at: 0,
+                    last_attempt_at: now,
+                    complete: false,
+                });
+                snapshot.last_error = Some(error);
+            }
+        }
+        snapshot.updated_at = now;
+        write_capability_snapshot(snapshot);
+        return snapshot
+            .bios
+            .as_ref()
+            .map(|entry| entry.probe)
+            .unwrap_or_default();
     }
-    probe
+    previous.unwrap_or_default()
 }
 
-fn probe_bios_process() -> honor_platform::sensors::BiosProbe {
-    let Ok(exe) = std::env::current_exe() else {
-        return honor_platform::sensors::BiosProbe::default();
-    };
-    let output = match std::process::Command::new(exe).arg("--probe-bios").output() {
-        Ok(output) if output.status.success() => output,
-        _ => return honor_platform::sensors::BiosProbe::default(),
-    };
+fn probe_bios_process() -> Result<honor_platform::sensors::BiosProbe, String> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("cannot locate current executable: {error}"))?;
+    let output = std::process::Command::new(exe)
+        .arg("--probe-bios")
+        .output()
+        .map_err(|error| format!("cannot start --probe-bios: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("--probe-bios exited with {}", output.status));
+    }
     let text = String::from_utf8_lossy(&output.stdout);
-    serde_json::from_str::<honor_platform::sensors::BiosProbe>(text.trim()).unwrap_or_default()
+    serde_json::from_str::<honor_platform::sensors::BiosProbe>(text.trim())
+        .map_err(|error| format!("invalid --probe-bios output: {error}"))
+}
+
+/// Refreshes stale capability evidence before an automatic performance switch.
+pub fn performance_switch_allowed() -> bool {
+    let bios = bios_probe();
+    let bios_available = bios.interface != Some(false);
+    bios.performance_mode.unwrap_or(bios_available)
+        && performance_write_evidence() != PerformanceWriteEvidence::Rejected
 }
 
 fn locale_from_language(language: Option<AppLanguage>) -> &'static str {
@@ -900,28 +1207,152 @@ pub fn self_test_report_path() -> std::path::PathBuf {
     honor_platform::shell::local_data_dir().join("hardware-self-test.txt")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelfTestStatus {
+    Supported,
+    Unsupported,
+    NotPresent,
+    Unavailable,
+    Unverified,
+    Attention,
+}
+
+impl SelfTestStatus {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Supported => "OK",
+            Self::Unsupported => "--",
+            Self::NotPresent => "NP",
+            Self::Unavailable => "UA",
+            Self::Unverified => "UV",
+            Self::Attention => "!",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SelfTestCounts {
+    supported: i32,
+    unsupported: i32,
+    not_present: i32,
+    unavailable: i32,
+    unverified: i32,
+    attention: i32,
+}
+
+impl SelfTestCounts {
+    fn record(&mut self, status: SelfTestStatus) {
+        match status {
+            SelfTestStatus::Supported => self.supported += 1,
+            SelfTestStatus::Unsupported => self.unsupported += 1,
+            SelfTestStatus::NotPresent => self.not_present += 1,
+            SelfTestStatus::Unavailable => self.unavailable += 1,
+            SelfTestStatus::Unverified => self.unverified += 1,
+            SelfTestStatus::Attention => self.attention += 1,
+        }
+    }
+}
+
+fn sanitize_self_test_text(text: &str) -> String {
+    text.replace(['\r', '\n', '|'], " / ")
+        .chars()
+        .take(480)
+        .collect()
+}
+
+fn add_self_test_line(
+    lines: &mut Vec<String>,
+    counts: &mut SelfTestCounts,
+    status: SelfTestStatus,
+    area: &str,
+    detail: impl AsRef<str>,
+) {
+    counts.record(status);
+    lines.push(format!(
+        "[{}] {}: {}",
+        status.tag(),
+        sanitize_self_test_text(area),
+        sanitize_self_test_text(detail.as_ref())
+    ));
+}
+
+fn registry_key_exists(subkey: &str) -> Option<bool> {
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+    };
+    let sub: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut key = HKEY::default();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            windows::core::PCWSTR(sub.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut key,
+        )
+    };
+    if status == ERROR_SUCCESS {
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
+        Some(true)
+    } else if status == ERROR_FILE_NOT_FOUND {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn bios_feature_status(value: Option<bool>) -> SelfTestStatus {
+    match value {
+        Some(true) => SelfTestStatus::Supported,
+        Some(false) => SelfTestStatus::Unsupported,
+        None => SelfTestStatus::Unavailable,
+    }
+}
+
 fn run_self_test() -> Value {
     use honor_platform::privileged::{self, PrivilegedTaskState};
-    let mut supported = 0i32;
-    let mut unsupported = 0i32;
-    let mut attention = 0i32;
+    let mut counts = SelfTestCounts::default();
     let mut lines: Vec<String> = Vec::new();
-    let mut check = |name: &str, ok: bool, detail: String| {
-        if ok {
-            supported += 1;
-        } else {
-            unsupported += 1;
-        }
-        lines.push(format!("[{}] {name}: {detail}", if ok { "OK" } else { "MISSING" }));
+
+    let snapshot_lines = capability_snapshot_summary();
+    let snapshot_text = snapshot_lines.join("; ");
+    let snapshot_status = if snapshot_lines
+        .iter()
+        .any(|line| line.contains("state=transient"))
+    {
+        SelfTestStatus::Unavailable
+    } else if snapshot_lines
+        .iter()
+        .any(|line| line.contains("state=stale"))
+    {
+        SelfTestStatus::Attention
+    } else if snapshot_lines
+        .iter()
+        .filter(|line| line.contains("state=fresh"))
+        .count()
+        == 2
+    {
+        SelfTestStatus::Supported
+    } else {
+        SelfTestStatus::Unverified
     };
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        snapshot_status,
+        "Capability snapshot",
+        snapshot_text,
+    );
 
     let hnsdk = hnsdk_probe();
-    check(
-        "HONOR HNSDK",
-        hnsdk.resolved_path.is_some(),
-        match hnsdk.resolved_path.as_deref() {
-            Some(path) => format!(
-                "{path} (fanLevels={}, highPerf={}, hunter={}, cpuLimits={}, gpuOverclock={}, basicTuning={})",
+    let (hnsdk_status, hnsdk_detail) = match hnsdk.resolved_path.as_deref() {
+        Some(path) if hnsdk.available => (
+            SelfTestStatus::Supported,
+            format!(
+                "available=true path={path} fanLevelMax={} highPerf={} hunter={} cpuLimits={} gpuOverclock={} basicTuning={}",
                 hnsdk.fan_level_max,
                 hnsdk.high_performance_mode,
                 hnsdk.hunter_mode,
@@ -929,91 +1360,486 @@ fn run_self_test() -> Value {
                 hnsdk.gpu_overclock,
                 hnsdk.basic_tuning,
             ),
-            None => "not installed".to_string(),
-        },
-    );
-    let bios = bios_probe();
-    let bios_available = bios.interface != Some(false);
-    check(
-        "BIOS WMI capabilities",
-        bios_available,
-        format!(
-            "interface={:?}, performance={:?}, batteryThresholds={:?}, backlight={:?}/{:?}, fnLock={:?}, lidPowerOn={:?}, fans={}, sensors={:?}",
-            bios.interface,
-            bios.performance_mode,
-            bios.battery_thresholds,
-            bios.backlight_mode,
-            bios.backlight_timeout,
-            bios.fn_lock,
-            bios.lid_open_power_on,
-            bios.fan_indices,
-            bios.temperature_read,
         ),
+        Some(path) => (
+            SelfTestStatus::Unavailable,
+            format!("resolved={path} but SDK initialization/capabilities unavailable; retry allowed"),
+        ),
+        None => (
+            SelfTestStatus::NotPresent,
+            "HONOR HNSDK not installed (HONOR PC Manager/HunterCamp not found)".to_string(),
+        ),
+    };
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        hnsdk_status,
+        "HONOR HNSDK",
+        hnsdk_detail,
     );
-    let task = privileged::inspect_task();
-    let task_ok = task.state == PrivilegedTaskState::Ready;
-    check(
-        "Privileged task",
-        task_ok,
-        format!("{:?}", task.state),
+
+    let bios = bios_probe();
+    let (interface_status, interface_detail) = match bios.interface {
+        Some(true) => (SelfTestStatus::Supported, "OemWMIfun instance available".to_string()),
+        Some(false) => (SelfTestStatus::Unsupported, "OemWMIfun class or instance not found".to_string()),
+        None => (
+            SelfTestStatus::Unavailable,
+            "read-only probe could not decide (access denied/timeout); retry allowed".to_string(),
+        ),
+    };
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        interface_status,
+        "BIOS WMI interface (OemWMIfun)",
+        interface_detail,
     );
-    if !task_ok {
-        attention += 1;
-    }
-    let gpu_mode = gpu::is_gpu_mode_supported();
-    check(
-        "Graphics mode device",
-        gpu_mode,
-        if gpu_mode { "\\\\.\\MNDevice available".to_string() } else { "not available".to_string() },
-    );
-    let touchpad = crate::devices::touchpad_snapshot();
-    check(
-        "Touchpad vendor link",
-        touchpad.supported,
-        if touchpad.supported {
-            format!(
-                "forcePad={}, {}",
-                touchpad.force_pad,
-                crate::devices::touchpad_link().describe_discovery()
-            )
-        } else {
-            format!("not found ({})", crate::devices::touchpad_link().describe_discovery())
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        bios_feature_status(bios.performance_mode),
+        "Performance mode read (0x0E04)",
+        match bios.performance_mode_raw {
+            Some(raw) => format!("readable, raw mode={raw}"),
+            None => "not readable".to_string(),
         },
     );
+    let write_status = if performance_write_evidence() == PerformanceWriteEvidence::Rejected {
+        SelfTestStatus::Unsupported
+    } else if bios.performance_mode == Some(false) {
+        SelfTestStatus::Unsupported
+    } else if bios.performance_mode.is_none() && bios.interface != Some(false) {
+        SelfTestStatus::Unavailable
+    } else {
+        SelfTestStatus::Supported
+    };
+    let write_detail = match performance_write_evidence() {
+        PerformanceWriteEvidence::Rejected => "BIOS rejected a 0x0F04 write".to_string(),
+        PerformanceWriteEvidence::Confirmed => "0x0F04 write confirmed on this BIOS".to_string(),
+        PerformanceWriteEvidence::None => {
+            "supported by default across HONOR models; write not separately confirmed".to_string()
+        }
+    };
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        write_status,
+        "Performance mode write (0x0F04)",
+        write_detail,
+    );
+    for (name, value, command) in [
+        ("Battery thresholds read", bios.battery_thresholds, "0x1103"),
+        ("Backlight mode read", bios.backlight_mode, "0x1306"),
+        ("Backlight timeout read", bios.backlight_timeout, "0x1206"),
+        ("Fn lock read", bios.fn_lock, "0x0604"),
+        ("Lid-open power-on read", bios.lid_open_power_on, "0x1E06"),
+    ] {
+        add_self_test_line(
+            &mut lines,
+            &mut counts,
+            bios_feature_status(value),
+            &format!("{name} ({command})"),
+            match value {
+                Some(true) => "accepted".to_string(),
+                Some(false) => "rejected by firmware".to_string(),
+                None => "unavailable (access denied/timeout); retry allowed".to_string(),
+            },
+        );
+    }
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        bios_feature_status(bios.fan_read),
+        "BIOS fan telemetry read",
+        format!("fanIndices={}", bios.fan_indices),
+    );
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        bios_feature_status(bios.temperature_read),
+        "BIOS temperature read",
+        "CPU temperature command",
+    );
+
+    let task = privileged::inspect_task();
+    let (task_status, task_detail) = if task.state == PrivilegedTaskState::Ready {
+        (SelfTestStatus::Supported, "privileged task is bound and ready".to_string())
+    } else {
+        (
+            SelfTestStatus::Unavailable,
+            format!(
+                "state={:?}{}",
+                task.state,
+                task.error
+                    .as_deref()
+                    .map(|error| format!(", error={error}"))
+                    .unwrap_or_default()
+            ),
+        )
+    };
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        task_status,
+        "Privileged task",
+        task_detail,
+    );
+
+    let snapshot = snapshot_or_default();
+    let fresh_snapshot = fresh_snapshot(&snapshot);
+    let (sensor_status, sensor_detail) = match fresh_snapshot {
+        Some(snapshot) => (
+            SelfTestStatus::Supported,
+            format!(
+                "fresh, cpuTemp={:?}, fan1={:?}, fan2={:?}, performanceMode={:?}, chargerWatts={:?}",
+                snapshot.cpu_temperature,
+                snapshot.fan1_rpm,
+                snapshot.fan2_rpm,
+                snapshot.performance_mode,
+                snapshot.charger_watts
+            ),
+        ),
+        None if snapshot.sampled_at_ticks > 0 => (
+            SelfTestStatus::Unavailable,
+            "stale sensor snapshot; waiting for a fresh privileged read".to_string(),
+        ),
+        None => (
+            SelfTestStatus::Unavailable,
+            "no sensor snapshot recorded yet".to_string(),
+        ),
+    };
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        sensor_status,
+        "Privileged sensor snapshot",
+        sensor_detail,
+    );
+
+    let power = system::read_power_status();
+    let (battery_status, battery_detail) = match power.battery_percent {
+        Some(percent) => (
+            SelfTestStatus::Supported,
+            format!("percent={percent}%, acOnline={}, charging={}", power.ac_online, power.charging),
+        ),
+        None => (
+            SelfTestStatus::NotPresent,
+            "battery telemetry unavailable or no battery present".to_string(),
+        ),
+    };
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        battery_status,
+        "Battery telemetry",
+        battery_detail,
+    );
+
+    let (rapl_status, rapl_detail) = match system::read_cpu_package_watts() {
+        Some(watts) => (SelfTestStatus::Supported, format!("cpuPackageWatts={watts:.1}")),
+        None => (
+            SelfTestStatus::Unsupported,
+            "PDH RAPL energy meter unavailable".to_string(),
+        ),
+    };
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        rapl_status,
+        "CPU energy meter (RAPL/PDH)",
+        rapl_detail,
+    );
+
+    let gpu_mode = gpu::is_gpu_mode_supported();
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if gpu_mode { SelfTestStatus::Supported } else { SelfTestStatus::NotPresent },
+        "Graphics mode device",
+        if gpu_mode { "\\\\.\\MNDevice available" } else { "\\\\.\\MNDevice not available" },
+    );
+
+    let touchpad = crate::devices::touchpad_snapshot();
+    let candidate_27c6 = registry_key_exists(r"SYSTEM\CurrentControlSet\Enum\HID\VID_27C6&PID_01E0");
+    let candidate_text = match candidate_27c6 {
+        Some(true) => "present",
+        Some(false) => "absent",
+        None => "unknown",
+    };
+    let pad_discovery = crate::devices::touchpad_link().describe_discovery();
+    let pad_detail = if touchpad.supported {
+        format!("forcePad={}, {}; 27C6:01E0 candidate={candidate_text}", touchpad.force_pad, pad_discovery)
+    } else {
+        format!("no HONOR touchpad vendor collection matched ({pad_discovery}); 27C6:01E0 candidate={candidate_text}")
+    };
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if touchpad.supported { SelfTestStatus::Supported } else { SelfTestStatus::NotPresent },
+        "Touchpad vendor HID",
+        pad_detail,
+    );
+
     let touchscreen = crate::devices::touchscreen_supported();
-    check(
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if touchscreen { SelfTestStatus::Supported } else { SelfTestStatus::NotPresent },
         "Touchscreen controller",
-        touchscreen,
-        if touchscreen { "found".to_string() } else { "not found".to_string() },
+        if touchscreen { "controller found" } else { "controller not present" },
     );
-    let speaker = honor_audio::speakers::is_available();
-    check(
-        "Speaker effect backend",
-        speaker,
-        if speaker { "available".to_string() } else { "not found".to_string() },
+
+    let events_available = crate::events::wmi_events_available();
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if events_available { SelfTestStatus::Supported } else { SelfTestStatus::NotPresent },
+        "Firmware event class (OemWMIEvent)",
+        if events_available { "available" } else { "class or instance not found" },
     );
-    let microphone = honor_audio::microphone::is_available();
-    check(
-        "Microphone backend",
-        microphone,
-        if microphone { "available".to_string() } else { "not found".to_string() },
+    let camera_supported = crate::events::camera_mute_supported();
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if camera_supported { SelfTestStatus::Supported } else { SelfTestStatus::NotPresent },
+        "Camera privacy switch (ASvidDMFT)",
+        if camera_supported { "settings key present" } else { "settings key not present" },
     );
+
+    let (honor_services, qianxin) = crate::services::capabilities();
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if honor_services { SelfTestStatus::Supported } else { SelfTestStatus::NotPresent },
+        "HONOR PC Manager services",
+        format!("core={honor_services}, qianxin={qianxin}"),
+    );
+
+    let ambient = registry_key_exists(r"SYSTEM\CurrentControlSet\Enum\ACPI\ACPI0008");
+    let (ambient_status, ambient_detail) = match ambient {
+        Some(true) => (
+            SelfTestStatus::Unverified,
+            "ACPI0008 present; live ambient-light backend pending".to_string(),
+        ),
+        Some(false) => (SelfTestStatus::NotPresent, "ACPI0008 not present".to_string()),
+        None => (SelfTestStatus::Unavailable, "probe failed".to_string()),
+    };
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        ambient_status,
+        "Ambient light sensor",
+        ambient_detail,
+    );
+
     let display = honor_devices::display::query_internal_mode();
-    check(
-        "Internal display",
-        display.is_some(),
-        display
-            .map(|mode| format!("{}x{}@{}", mode.width, mode.height, mode.hertz))
-            .unwrap_or_else(|| "not found".to_string()),
+    match display.as_ref() {
+        Some(mode) => {
+            let rates = honor_devices::display::normalize_refresh_rates(
+                &honor_devices::display::available_refresh_rates(mode),
+            );
+            add_self_test_line(
+                &mut lines,
+                &mut counts,
+                SelfTestStatus::Supported,
+                "Internal display",
+                format!("{}x{}@{}Hz", mode.width, mode.height, mode.hertz),
+            );
+            add_self_test_line(
+                &mut lines,
+                &mut counts,
+                if rates.is_empty() { SelfTestStatus::Unsupported } else { SelfTestStatus::Supported },
+                "Built-in refresh rates",
+                if rates.is_empty() {
+                    "no refresh rates enumerated".to_string()
+                } else {
+                    format!("rates={rates:?}")
+                },
+            );
+        }
+        None => {
+            add_self_test_line(
+                &mut lines,
+                &mut counts,
+                SelfTestStatus::Unavailable,
+                "Internal display",
+                "display topology query unavailable",
+            );
+            add_self_test_line(
+                &mut lines,
+                &mut counts,
+                SelfTestStatus::Unavailable,
+                "Built-in refresh rates",
+                "display topology query unavailable",
+            );
+        }
+    }
+
+    let monitors = honor_devices::display::probe_external_monitors();
+    let bright_monitors: Vec<_> = monitors
+        .iter()
+        .filter(|monitor| monitor.supports_brightness)
+        .collect();
+    let (ddc_status, ddc_detail) = if monitors.is_empty() {
+        (
+            SelfTestStatus::NotPresent,
+            "no external monitor connected or readable".to_string(),
+        )
+    } else if bright_monitors.is_empty() {
+        (
+            SelfTestStatus::Unsupported,
+            format!("{} external monitor(s), none expose DDC/CI brightness", monitors.len()),
+        )
+    } else {
+        let names: Vec<&str> = bright_monitors
+            .iter()
+            .map(|monitor| monitor.display_name.as_str())
+            .collect();
+        (
+            SelfTestStatus::Supported,
+            format!("DDC/CI brightness on {} monitor(s): {}", bright_monitors.len(), names.join(", ")),
+        )
+    };
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        ddc_status,
+        "External DDC/CI brightness",
+        ddc_detail,
+    );
+
+    let hdr = honor_devices::display::is_advanced_color_enabled();
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if hdr { SelfTestStatus::Attention } else { SelfTestStatus::Supported },
+        "Advanced colour / HDR",
+        if hdr {
+            "enabled; may block gamma ramp and 3D LUT eye-comfort"
+        } else {
+            "disabled"
+        },
+    );
+    let color_profile = honor_devices::display::is_color_profile_available();
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if color_profile { SelfTestStatus::Supported } else { SelfTestStatus::NotPresent },
+        "Panel colour profile (ICC)",
+        if color_profile {
+            "HonorNative.icc present"
+        } else {
+            "HonorNative.icc not found"
+        },
+    );
+    let color_pipeline = color::is_color_pipeline_supported();
+    let color_backup = color::has_color_pipeline_backup();
+    let (color_status, color_detail) = if color_pipeline {
+        (SelfTestStatus::Supported, "Intel IGCL 3D LUT pipeline available".to_string())
+    } else if color_backup {
+        (SelfTestStatus::Unverified, "3D LUT unavailable; colour pipeline backup available".to_string())
+    } else {
+        (SelfTestStatus::Unsupported, "3D LUT/colour pipeline unavailable".to_string())
+    };
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        color_status,
+        "Colour pipeline",
+        color_detail,
+    );
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if color::is_screen_mode_supported() {
+            SelfTestStatus::Supported
+        } else {
+            SelfTestStatus::Unsupported
+        },
+        "Screen modes (e-book/comfort)",
+        "colour controller probe",
+    );
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if eyecare::is_eye_care_supported() {
+            SelfTestStatus::Supported
+        } else {
+            SelfTestStatus::Unsupported
+        },
+        "Eye comfort backend",
+        "colour temperature controller probe",
+    );
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if eyecare::is_natural_light_supported() {
+            SelfTestStatus::Supported
+        } else {
+            SelfTestStatus::Unsupported
+        },
+        "Natural-light brightness control",
+        "internal brightness probe",
+    );
+
+    let speakers = honor_audio::speakers::probe_for_self_test();
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if speakers.backend == honor_audio::speakers::SpeakerBackendKind::None {
+            SelfTestStatus::NotPresent
+        } else {
+            SelfTestStatus::Supported
+        },
+        "Speaker effect backend",
+        format!("backend={:?}; {}", speakers.backend, speakers.detail),
+    );
+    let microphone = honor_audio::microphone::probe_for_self_test();
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if microphone.backend == honor_audio::microphone::MicrophoneBackendKind::None {
+            SelfTestStatus::NotPresent
+        } else {
+            SelfTestStatus::Supported
+        },
+        "Microphone pickup backend",
+        format!("backend={:?}; {}", microphone.backend, microphone.detail),
+    );
+    let call_noise = honor_audio::call_noise::probe_for_self_test();
+    add_self_test_line(
+        &mut lines,
+        &mut counts,
+        if call_noise.backend == honor_audio::call_noise::CallNoiseReductionBackendKind::None {
+            SelfTestStatus::NotPresent
+        } else {
+            SelfTestStatus::Supported
+        },
+        "Call noise reduction backend",
+        format!(
+            "backend={:?}, enabled={:?}; {}",
+            call_noise.backend, call_noise.enabled, call_noise.detail
+        ),
     );
 
     let path = self_test_report_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    let summary = format!(
+        "Summary: Supported={}, Unsupported={}, NotPresent={}, Unavailable={}, Unverified={}, Attention={}",
+        counts.supported,
+        counts.unsupported,
+        counts.not_present,
+        counts.unavailable,
+        counts.unverified,
+        counts.attention
+    );
     let report = format!(
-        "HonorMagicBook Helper self-test\nVersion: {}\n\n{}\n",
+        "HonorMagicBook Helper self-test\nVersion: {}\nFingerprint: {}\n{}\nTags: [OK]=Supported [--]=Unsupported [NP]=NotPresent [UA]=Unavailable [UV]=Unverified [!]=Attention\n\n{}\n",
         env!("CARGO_PKG_VERSION"),
+        capability_snapshot_fingerprint(),
+        summary,
         lines.join("\n")
     );
     let _ = std::fs::write(&path, &report);
@@ -1026,9 +1852,12 @@ fn run_self_test() -> Value {
         format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
     };
     let value = json!({
-        "supported": supported,
-        "unsupported": unsupported,
-        "attention": attention,
+        "supported": counts.supported,
+        "unsupported": counts.unsupported,
+        "notPresent": counts.not_present,
+        "unavailable": counts.unavailable,
+        "unverified": counts.unverified,
+        "attention": counts.attention,
         "reportPath": path.to_string_lossy(),
         "time": time,
     });
@@ -1856,7 +2685,7 @@ fn drivers_json() -> Value {
     serde_json::to_value(service.state()).unwrap_or(Value::Null)
 }
 
-fn run_driver_transfer(export: bool) -> Result<ExecResult, String> {
+fn run_driver_transfer(export: bool, folder_mode: bool) -> Result<ExecResult, String> {
     use honor_platform::elevation::{run_elevated_and_wait, ElevationOutcome};
     use std::time::Duration;
     let kind = if export {
@@ -1874,20 +2703,42 @@ fn run_driver_transfer(export: bool) -> Result<ExecResult, String> {
             let st = unsafe { windows::Win32::System::SystemInformation::GetSystemTime() };
             format!("{:04}{:02}{:02}", st.wYear, st.wMonth, st.wDay)
         };
-        let default_name =
-            crate::drivers::default_export_file_name(&model, &now);
-        match crate::dialogs::pick_save_file(
-            "Export drivers",
-            &default_name,
-            "ZIP archive",
-            "*.zip",
-        ) {
+        if folder_mode {
+            match crate::dialogs::pick_folder("Back up drivers to folder") {
+                Some(parent) => {
+                    let name = crate::drivers::default_export_folder_name(&model, &now);
+                    std::path::Path::new(&parent)
+                        .join(name)
+                        .to_string_lossy()
+                        .to_string()
+                }
+                None => return Ok(ExecResult::Status("declined".to_string(), None)),
+            }
+        } else {
+            let default_name = crate::drivers::default_export_file_name(&model, &now);
+            match crate::dialogs::pick_save_file(
+                "Back up drivers",
+                &default_name,
+                "ZIP archive",
+                "*.zip",
+            ) {
+                Some(mut path) => {
+                    if !path.to_ascii_lowercase().ends_with(".zip") {
+                        path.push_str(".zip");
+                    }
+                    path
+                }
+                None => return Ok(ExecResult::Status("declined".to_string(), None)),
+            }
+        }
+    } else if folder_mode {
+        match crate::dialogs::pick_folder("Restore drivers from folder") {
             Some(path) => path,
             None => return Ok(ExecResult::Status("declined".to_string(), None)),
         }
     } else {
         match crate::dialogs::pick_file(
-            "Import drivers",
+            "Restore drivers",
             "Driver package",
             "*.zip;*.inf;*.exe",
         ) {
@@ -1898,7 +2749,7 @@ fn run_driver_transfer(export: bool) -> Result<ExecResult, String> {
     {
         let mut service = driver_service().lock().map_err(|_| "Driver service lock poisoned.")?;
         service.begin_transfer(kind);
-        service.update_transfer_progress(10);
+        service.update_transfer_progress_detail(5, 0, 0, None);
     }
     let exe = shell::current_exe_path().map_err(|error| error.to_string())?;
     let run_id = shell::new_guid_hex();
@@ -1907,41 +2758,98 @@ fn run_driver_transfer(export: bool) -> Result<ExecResult, String> {
     } else {
         "--import-drivers"
     };
-    let args = vec![argument.to_string(), path.clone(), run_id];
-    let outcome = run_elevated_and_wait(&exe, &args, Duration::from_secs(3600));
+    let args = vec![argument.to_string(), path.clone(), run_id.clone()];
+    let started_at_nanos = crate::drivers::now_utc_nanos();
+    let stop_progress = Arc::new(AtomicBool::new(false));
+    let progress_watcher = {
+        let stop = Arc::clone(&stop_progress);
+        let watch_id = run_id.clone();
+        std::thread::Builder::new()
+            .name("honor-driver-progress".to_string())
+            .spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if let Some(record) = crate::drivers::read_transfer_progress(&watch_id) {
+                        let percent = crate::drivers::transfer_progress_percent(&record);
+                        if let Ok(mut service) = driver_service().lock() {
+                            if service.state().transfer_kind.is_some() {
+                                service.update_transfer_progress_detail(
+                                    percent,
+                                    record.processed_count,
+                                    record.total_count,
+                                    record.current_package.clone(),
+                                );
+                            }
+                        }
+                    }
+                    for _ in 0..6 {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            })
+            .ok()
+    };
+    let outcome = run_elevated_and_wait(&exe, &args, Duration::from_secs(28 * 60));
+    stop_progress.store(true, Ordering::Relaxed);
+    if let Some(watcher) = progress_watcher {
+        let _ = watcher.join();
+    }
     let mut service = driver_service().lock().map_err(|_| "Driver service lock poisoned.")?;
-    let result = match outcome {
-        Ok(ElevationOutcome::Exited { exit_code: 0 }) => {
-            let result = crate::drivers::DriverLastResult::ok(if export {
-                "drivers.result.exported"
-            } else {
-                "drivers.result.imported"
-            });
-            service.finish_transfer(Some(result));
-            return Ok(ExecResult::Applied(None));
+    match outcome {
+        Ok(ElevationOutcome::Exited { exit_code }) => {
+            if let Some(transfer) = crate::drivers::read_transfer_result(
+                Some(&run_id),
+                started_at_nanos,
+                exit_code.min(i32::MAX as u32) as i32,
+            ) {
+                let success = transfer.succeeded && exit_code == 0;
+                let error = transfer.error.clone();
+                let last = crate::drivers::last_result_from_transfer(kind, &transfer);
+                service.finish_transfer(Some(last));
+                if success {
+                    return Ok(ExecResult::Applied(None));
+                }
+                return Ok(ExecResult::failed(error.unwrap_or_else(|| {
+                    "The driver transfer failed.".to_string()
+                })));
+            }
+            if exit_code == 0 {
+                service.finish_transfer(Some(crate::drivers::DriverLastResult::ok(if export {
+                    "drivers.result.exported"
+                } else {
+                    "drivers.result.imported"
+                })));
+                return Ok(ExecResult::Applied(None));
+            }
+            let message = format!("The driver transfer failed (exit code {exit_code}).");
+            service.finish_transfer(Some(crate::drivers::DriverLastResult::error(
+                message.clone(),
+            )));
+            Ok(ExecResult::failed(message))
         }
         Ok(ElevationOutcome::Declined) => {
             service.finish_transfer(Some(crate::drivers::DriverLastResult::error(
                 "The elevation prompt was cancelled.",
             )));
-            return Ok(ExecResult::Status("declined".to_string(), None));
+            Ok(ExecResult::Status("declined".to_string(), None))
         }
-        Ok(ElevationOutcome::Exited { exit_code }) => {
-            crate::drivers::DriverLastResult::error(format!(
-                "The driver transfer failed (exit code {exit_code})."
-            ))
+        Ok(ElevationOutcome::Timeout) => {
+            let message = "The driver transfer timed out.".to_string();
+            service.finish_transfer(Some(crate::drivers::DriverLastResult::error(
+                message.clone(),
+            )));
+            Ok(ExecResult::failed(message))
         }
-        Ok(ElevationOutcome::Timeout) => crate::drivers::DriverLastResult::error(
-            "The driver transfer timed out.",
-        ),
-        Err(error) => crate::drivers::DriverLastResult::error(error.to_string()),
-    };
-    service.finish_transfer(Some(result));
-    Ok(ExecResult::failed(if export {
-        "Driver export failed."
-    } else {
-        "Driver import failed."
-    }))
+        Err(error) => {
+            let message = error.to_string();
+            service.finish_transfer(Some(crate::drivers::DriverLastResult::error(
+                message.clone(),
+            )));
+            Ok(ExecResult::failed(message))
+        }
+    }
 }
 
 fn tiles_json() -> Value {
@@ -2335,6 +3243,11 @@ impl Backend {
                     crate::background::remember_current_before_performance();
                 }
                 let result = run_task("--apply-power-unlock", payload, false);
+                if result.0 == "applied" {
+                    record_performance_mode_write(true, None);
+                } else if result.0 != "unconfirmed" {
+                    record_performance_mode_write(false, result.1.as_deref());
+                }
                 if result.0 == "applied" || result.0 == "unconfirmed" {
                     // HNSDK mode-dependent capabilities (fan levels) can change
                     // with the active performance mode; re-query on next state.
@@ -3197,8 +4110,10 @@ impl Backend {
                     Err(error) => Ok(ExecResult::failed(error.to_string())),
                 }
             }
-            "drivers.export" => run_driver_transfer(true),
-            "drivers.import" => run_driver_transfer(false),
+            "drivers.export" => run_driver_transfer(true, false),
+            "drivers.export_folder" => run_driver_transfer(true, true),
+            "drivers.import" => run_driver_transfer(false, false),
+            "drivers.import_folder" => run_driver_transfer(false, true),
             "tiles.set" => {
                 let list: Vec<String> = match value {
                     Value::Array(items) => items
@@ -3477,6 +4392,81 @@ mod tests {
         assert_eq!(parsed.fan_level_max, 0);
         assert!(parsed.high_performance_mode);
         assert!(parsed.hunter_mode);
+    }
+
+    #[test]
+    fn capability_snapshot_invalidates_on_fingerprint_change() {
+        let snapshot = CapabilitySnapshot::new("A~1~X~Y".to_string(), 100);
+        assert_eq!(snapshot.version, CAPABILITY_SNAPSHOT_VERSION);
+        assert_eq!(snapshot.fingerprint, "A~1~X~Y");
+        let json = serde_json::to_value(&snapshot).expect("snapshot serializes");
+        assert_eq!(json["fingerprint"], "A~1~X~Y");
+        assert_eq!(json["version"], CAPABILITY_SNAPSHOT_VERSION);
+        assert_eq!(normalize_identity_part("  "), "UNKNOWN");
+        assert_eq!(normalize_identity_part("To be filled by O.E.M."), "UNKNOWN");
+        assert_eq!(normalize_identity_part(" nwb2-g "), "NWB2-G");
+    }
+
+    #[test]
+    fn capability_snapshot_distinguishes_transient_and_complete() {
+        let empty = honor_platform::sensors::BiosProbe::default();
+        assert!(!bios_probe_is_complete(&empty));
+        let missing = honor_platform::sensors::BiosProbe {
+            interface: Some(false),
+            ..Default::default()
+        };
+        assert!(bios_probe_is_complete(&missing));
+        let complete = honor_platform::sensors::BiosProbe {
+            interface: Some(true),
+            performance_mode: Some(true),
+            performance_mode_raw: Some(1),
+            battery_thresholds: Some(true),
+            backlight_mode: Some(true),
+            backlight_timeout: Some(true),
+            fn_lock: Some(true),
+            lid_open_power_on: Some(true),
+            fan_read: Some(true),
+            temperature_read: Some(true),
+            fan_indices: 2,
+        };
+        assert!(bios_probe_is_complete(&complete));
+        let transient = BiosSnapshotRecord {
+            probe: empty,
+            checked_at: 1_000,
+            last_attempt_at: 1_000,
+            complete: false,
+        };
+        assert!(bios_snapshot_valid(&transient, 1_020));
+        assert!(!bios_snapshot_valid(&transient, 1_031));
+        let stable = BiosSnapshotRecord {
+            probe: complete,
+            checked_at: 1_000,
+            last_attempt_at: 1_000,
+            complete: true,
+        };
+        assert!(bios_snapshot_valid(&stable, 1_000 + BIOS_PROBE_TTL_SECONDS - 1));
+        assert!(!bios_snapshot_valid(&stable, 1_000 + BIOS_PROBE_TTL_SECONDS));
+    }
+
+    #[test]
+    fn self_test_status_counts_cover_six_states() {
+        let mut counts = SelfTestCounts::default();
+        for status in [
+            SelfTestStatus::Supported,
+            SelfTestStatus::Unsupported,
+            SelfTestStatus::NotPresent,
+            SelfTestStatus::Unavailable,
+            SelfTestStatus::Unverified,
+            SelfTestStatus::Attention,
+        ] {
+            counts.record(status);
+        }
+        assert_eq!(counts.supported, 1);
+        assert_eq!(counts.unsupported, 1);
+        assert_eq!(counts.not_present, 1);
+        assert_eq!(counts.unavailable, 1);
+        assert_eq!(counts.unverified, 1);
+        assert_eq!(counts.attention, 1);
     }
 
     #[test]

@@ -43,8 +43,8 @@
 | 音频 | 按检测到的厂商后端提供扬声器音效（Nahimic / HONOR Histen + Awinic / 独立 Awinic / DTS:X Ultra）和麦克风拾音（Realtek / Senary / ForteMedia），支持通话降噪的机型显示通话降噪开关 | 面板 |
 | 系统状态与快捷入口 | CPU 温度/负载/功耗、风扇转速、电池温度与充放电功率、内存、GPU 显存/温度/占用/功耗（NVML 在短时辅助进程中读取，避免常驻占用）、网络速率，以及概览页快捷入口磁贴 | 面板概览页 |
 | 荣耀服务 | 一键停用或恢复荣耀电脑管家后台服务与奇安信防护（危险操作需确认） | 面板 |
-| 驱动与 BIOS | 在荣耀官方目录查询 BIOS/驱动更新，校验后下载；导入/导出第三方驱动备份 | 面板「驱动与 BIOS」页 |
-| 实用工具与设置 | 硬件兼容性自检、浅色/深色界面与 Windows 主题切换、壁纸同步、三语界面、窗口置顶、开机自启动、Windows 电源模式自动切换与低电量/低功率充电器提醒、后台更新检查、程序自更新、清理与卸载（撤销摄像头/ACPI ACL 授权与触摸屏清理） | 面板设置页、托盘菜单 |
+| 驱动与 BIOS | 在荣耀官方目录查询 BIOS/驱动更新，校验后下载；备份/恢复第三方驱动（zip 或文件夹、恢复 zip/INF/文件夹） | 面板「驱动与 BIOS」页 |
+| 实用工具与设置 | 硬件兼容性自检（六态分类与离线诊断）、浅色/深色界面与 Windows 主题切换、壁纸同步、三语界面、窗口置顶、开机自启动、Windows 电源模式自动切换与低电量/低功率充电器提醒、后台更新检查、程序自更新、清理与卸载（撤销摄像头/ACPI ACL 授权与触摸屏清理） | 面板设置页、托盘菜单 |
 
 某项功能仅在运行时探测到对应当前硬件、固件命令或厂商后端时显示，能力不写死在机型或固定设备列表里：性能模式及智能/高能/狂战三态的可用组合来自 HNSDK 能力位与 BIOS 只读探测；充电上限、一键充满、键盘背光（含超时）、Fn 锁定、开盖开机与性能模式由只读 WMI 探测（`0x1103`、`0x1306`、`0x1206`、`0x0604`、`0x1E06`、`0x0E04` 等）决定；刷新率要求内部屏幕枚举到可用模式，外接亮度要求 DDC/CI 探测成功；触控板从 HID 厂商集合（`FF00:0001`）与 HWID 运行时探测并用 `0E F0` 能力查询/写入验证，不依赖固定 VID/PID 白名单；按压与振动仅旧款 9 字节压感触控板显示；音频按检测到的厂商后端显示；色彩/显示模式按 IGCL/ADL 管线与面板配置显示；HNSDK 风扇档位、CPU 限制、GPU 超频与调优配置按本机 SDK 能力与 HunterCamp XML（按运行时 GPU 名称匹配启用块）决定。若只读探测因权限或超时无法判定，按旧行为保留对应卡片，实际写入结果仍如实显示。
 
@@ -103,7 +103,7 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 - 按本机信息从荣耀官方更新平台与支持站查询 BIOS、驱动和软件更新：绿色为最新，红色有更新，灰色表示无法确定本机版本。
 - 点击**下载**按钮下载更新包；仅接受荣耀官方域名，服务端提供哈希时校验 SHA-256，压缩包会安全解压并校验其中 `.exe` 的数字签名。
 - **不会自动安装任何驱动或 BIOS**，下载后由你自行决定是否运行。
-- 支持将系统中的第三方驱动导出为 zip 备份，或从 zip / `.inf` 文件恢复安装；导出和导入各需确认一次 UAC，并通过 `pnputil` 执行。
+- 支持将系统中的第三方驱动备份为 zip 压缩包或新文件夹，并从 zip / `.inf` 文件/文件夹恢复安装；备份和恢复各需确认一次 UAC，并通过 `pnputil` 执行；传输过程中显示阶段、已处理数量、当前文件和百分比进度，完成后显示实际处理的驱动包数量。
 - 本程序自身的更新只在**设置 → 关于与更新**中完成，驱动页不负责程序更新。
 
 ## 联网与隐私
@@ -226,7 +226,8 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 | 日志（最大 1 MB，保留 1 份旧日志） | `%LocalAppData%\HonorMagicBookHelper\HonorMagicBookHelper.log` |
 | 电池报告（每次覆盖） | `%LocalAppData%\HonorMagicBookHelper\battery-report.html` |
 | 硬件兼容性自检报告 | `%LocalAppData%\HonorMagicBookHelper\hardware-self-test.txt` |
-| 驱动传输结果 | `%ProgramData%\HonorMagicBookHelper\driver-transfer-{runId}.json`、`driver-transfer.json` |
+| 硬件能力快照缓存 | `%LocalAppData%\HonorMagicBookHelper\capability-snapshot.json` |
+| 驱动传输结果与实时进度 | `%ProgramData%\HonorMagicBookHelper\driver-transfer-{runId}.json`、`driver-transfer-progress-{runId}.json`、`driver-transfer.json` |
 | 驱动暂存目录 | `%ProgramData%\HonorMagicBookHelper\Staging\` |
 | 电脑管家通话降噪状态 | `HKCU\SOFTWARE\HONOR\PCManager\SmartAudio\CallNoiseStatus`，仅在已有该子键且手动设置成功时同步 |
 | 下载临时文件（自动清理） | `%LocalAppData%\HonorMagicBookHelper\DriverUpdates`、`…\AppUpdates` |
@@ -260,7 +261,7 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 | `--enable-diagnostic-policy` | 启用 Windows 诊断策略服务，用于修复电池报告导出 |
 | `--install-privileged-tasks` | 为当前程序路径注册特权计划任务 |
 | `--uninstall-privileged-tasks` | 移除特权计划任务（含旧版任务名） |
-| `--export-drivers <存档.zip>` | 导出第三方驱动 |
+| `--export-drivers <存档.zip\|文件夹>` | 备份第三方驱动（zip 压缩包或新建文件夹） |
 | `--import-drivers <存档.zip\|文件夹\|文件.inf>` | 导入并安装驱动 |
 
 上表命令返回 `0` 表示成功，`1` 表示执行失败，`2` 表示参数无效或清理失败；`--remove-privileged-task` 在仍有硬件命令执行时返回 `3`。

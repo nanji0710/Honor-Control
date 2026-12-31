@@ -816,155 +816,11 @@ pub fn has_conflicting_tied_offerings(per_offering_versions: &[BTreeMap<i32, Str
 // Support catalog classification and normalization
 // ---------------------------------------------------------------------------------------
 
-pub fn normalize_identity(value: &str) -> String {
-    value
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric())
-        .map(|ch| ch.to_ascii_uppercase())
-        .collect()
-}
-
-pub fn processor_identity_tokens(value: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    for raw in value.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-')) {
-        let trimmed = raw.trim_matches('-');
-        if trimmed.len() < 4 {
-            continue;
-        }
-        let bytes = trimmed.as_bytes();
-        if !bytes.first().is_some_and(u8::is_ascii_alphanumeric)
-            || !bytes.last().is_some_and(u8::is_ascii_alphanumeric)
-        {
-            continue;
-        }
-        // \b[A-Za-z0-9]*\d[A-Za-z0-9-]{2,}\b: a digit with at least two allowed chars after it.
-        if !(0..bytes.len()).any(|index| bytes[index].is_ascii_digit() && index + 3 <= bytes.len()) {
-            continue;
-        }
-        let normalized = normalize_identity(trimmed);
-        if normalized.len() >= 4
-            && normalized.chars().any(|ch| ch.is_ascii_alphabetic())
-            && normalized.chars().any(|ch| ch.is_ascii_digit())
-            && !tokens.contains(&normalized)
-        {
-            tokens.push(normalized);
-        }
-    }
-    tokens
-}
-
-fn is_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-fn mentions_memory(description: &str, memory_gb: i32) -> bool {
-    if memory_gb <= 0 {
-        return false;
-    }
-    let needle = memory_gb.to_string();
-    let lowercase = description.to_ascii_lowercase();
-    let bytes = lowercase.as_bytes();
-    let mut start = 0usize;
-    while let Some(offset) = lowercase[start..].find(&needle) {
-        let position = start + offset;
-        let end = position + needle.len();
-        let before_ok = position == 0 || !is_word_byte(bytes[position - 1]);
-        if before_ok {
-            let mut after = end;
-            while after < bytes.len() && bytes[after].is_ascii_whitespace() {
-                after += 1;
-            }
-            if after + 2 <= bytes.len()
-                && &bytes[after..after + 2] == b"gb"
-                && (after + 2 == bytes.len() || !is_word_byte(bytes[after + 2]))
-            {
-                return true;
-            }
-        }
-        start = end;
-    }
-    false
-}
-
-pub fn score_product(product: &SupportProduct, machine: &MachineIdentity) -> i32 {
-    let product_text = normalize_identity(&product.description);
-    let mut score = 0i32;
-    for identifier in &machine.identifiers {
-        let normalized = normalize_identity(identifier);
-        if normalized.len() >= 4 && product_text.contains(&normalized) {
-            let hardware_code = !identifier.chars().any(char::is_whitespace)
-                && (identifier.contains('-') || identifier.chars().any(|ch| ch.is_ascii_digit()));
-            let candidate = (if hardware_code { 100 } else { 70 }) + normalized.len().min(20) as i32;
-            score = score.max(candidate);
-        }
-    }
-    if score < 70 {
-        return 0;
-    }
-    for token in processor_identity_tokens(&machine.processor_name) {
-        if product_text.contains(&token) {
-            score += 30;
-        }
-    }
-    if mentions_memory(&product.description, machine.memory_gb) {
-        score += 5;
-    }
-    score
-}
-
-/// Verified shortcut for the development machine (MagicBook Pro 14 2026 Ultra X7-358H).
-pub fn known_support_offerings(machine: &MachineIdentity) -> Vec<String> {
-    let mut identifiers: BTreeSet<String> = machine
-        .identifiers
-        .iter()
-        .map(|value| normalize_identity(value))
-        .collect();
-    identifiers.insert(normalize_identity(&machine.device_name));
-    let matches_machine =
-        identifiers.contains("ZQCP") || identifiers.contains("ZHUQUEC");
-    if matches_machine
-        && processor_identity_tokens(&machine.processor_name)
-            .iter()
-            .any(|token| token == "358H")
-    {
-        vec!["OFFE00461151".to_string()]
-    } else {
-        Vec::new()
-    }
-}
-
-pub fn select_support_offerings(
-    products: &[SupportProduct],
-    machine: &MachineIdentity,
-) -> Vec<String> {
-    let mut scored: Vec<(i32, &SupportProduct)> = products
-        .iter()
-        .map(|product| (score_product(product, machine), product))
-        .filter(|(score, _)| *score >= 100)
-        .collect();
-    scored.sort_by(|left, right| right.0.cmp(&left.0));
-    let Some((best, _)) = scored.first().copied() else {
-        return Vec::new();
-    };
-    if best < 130
-        && scored.iter().filter(|(score, _)| *score == best).count() > 1
-        && !processor_identity_tokens(&machine.processor_name).is_empty()
-    {
-        return Vec::new();
-    }
-    let mut result: Vec<String> = Vec::new();
-    for (score, product) in scored {
-        if score == best
-            && !product.offering_code.trim().is_empty()
-            && !result
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(&product.offering_code))
-        {
-            result.push(product.offering_code.clone());
-        }
-    }
-    result
-}
+pub use crate::catalog_match::{
+    evaluate_support_match, known_support_offerings, match_template_offerings,
+    normalize_identity, processor_identity_tokens, score_product, select_support_offerings,
+    SupportMatchDiagnosis,
+};
 
 /// FNV-1a based stable id for packages without a known component mapping.
 pub fn stable_support_component_id(value: &str) -> i32 {
@@ -2859,7 +2715,9 @@ mod tests {
         };
         assert!(score_product(&good, &machine) >= 130);
         assert_eq!(score_product(&other, &machine), 0);
-        assert_eq!(select_support_offerings(&[good, other], &machine), vec!["A"]);
+        let diagnosis = evaluate_support_match(&[good, other], &machine);
+        assert_eq!(diagnosis.offerings, vec!["OFFE00461151"]);
+        assert_eq!(diagnosis.basis, "KnownOffering");
 
         // Low-score ties with a processor present are ambiguous and skipped.
         let tie_machine = MachineIdentity {

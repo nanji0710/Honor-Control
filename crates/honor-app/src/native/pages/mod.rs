@@ -85,7 +85,9 @@ pub mod cmd {
     pub const DRIVERS_CHECK_UPDATES: &str = "drivers.check_updates";
     pub const DRIVERS_DOWNLOAD: &str = "drivers.download";
     pub const DRIVERS_EXPORT: &str = "drivers.export";
+    pub const DRIVERS_EXPORT_FOLDER: &str = "drivers.export_folder";
     pub const DRIVERS_IMPORT: &str = "drivers.import";
+    pub const DRIVERS_IMPORT_FOLDER: &str = "drivers.import_folder";
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

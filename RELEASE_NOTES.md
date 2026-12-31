@@ -1,5 +1,12 @@
 ## Honor Control 3.3.3
 
+Added:
+
+- Unified hardware capability snapshot (`capability-snapshot.json`) keyed by model/BIOS/device identity: complete BIOS probes stay cached for 24 h and HNSDK probes for 60 s, transient/unverified probes retry after 30 s instead of hiding features permanently, `0x0F04` performance writes record confirmed/rejected evidence, explicitly rejected performance controls are hidden, and automatic performance activation refreshes stale evidence and falls back to Windows power mode when the firmware refuses the BIOS mode.
+- Self-test now classifies results into six states (Supported, Unsupported, NotPresent, Unavailable, Unverified, Attention) with offline diagnostics covering the capability snapshot, individual BIOS read/write commands, HNSDK, privileged task, sensor freshness, battery/RAPL, graphics mode device, touchpad vendor HID plus 27C6:01E0 candidate, touchscreen, firmware event class, camera privacy driver, HONOR services, ACPI0008 ambient sensor, internal display/refresh rates, external DDC/CI, HDR/ICC/colour/eye-care backends, and speaker/microphone/call-noise diagnostics. Optional hardware missing is NotPresent rather than a failure.
+- Hardened HONOR support-catalog matching: template fallback (`BRN-HXXB`) requires matching CPU tiers, placeholders (`MRA-XXX`) never relax into a prefix guess, concrete board codes use exact boundaries (`MRA-W5651` vs `MRA-W56510`), GPU/display/PCI numeric specifications are excluded, and CPU platform/year/tier/model conflicts are rejected; covered by offline unit tests.
+- Driver backup & restore now supports zip or folder backup, restores from zip/INF/folder, reports live phase/processed count/current file progress, enforces the same zip entry/size limits as restore, uses phased timeouts (15 min file loop, 10 min pnputil, 28 min parent wait), reads the actual package count and reboot flag from the transfer result, and is presented as Back up / Restore in the UI.
+
 Fixed:
 
 - Dropdowns and time selectors now open reliably: the popup menu is deferred until mouse-up with capture and anchored under the clicked control instead of being opened while the mouse button is still down, where Windows could dismiss it immediately.

@@ -908,9 +908,23 @@ pub fn apply_autoswitch_if_needed(
         AutoSwitchPlan::EnablePerformance => {
             set_pending_ac_performance(false);
             if !performance_active {
+                if !crate::backend::performance_switch_allowed() {
+                    crate::log::info(
+                        "Auto performance enable skipped: BIOS capability snapshot reports no writable performance mode",
+                    );
+                    if try_set_overlay_if_balanced(WindowsPowerMode::BestPerformance, "auto") {
+                        return Some(WindowsPowerMode::BestPerformance);
+                    }
+                    return None;
+                }
                 remember_current_before_performance();
                 if !run_power_unlock("Performance") {
                     crate::log::error("Auto power mode could not enable performance mode");
+                    if !crate::backend::performance_switch_allowed()
+                        && try_set_overlay_if_balanced(WindowsPowerMode::BestPerformance, "auto")
+                    {
+                        return Some(WindowsPowerMode::BestPerformance);
+                    }
                     return None;
                 }
                 // Re-check power, battery, HUNTER and preference generation after
@@ -998,13 +1012,24 @@ fn run_power_unlock(mode: &str) -> bool {
         mode,
         honor_platform::privileged::Elevation::Never,
     );
-    if outcome.is_applied() {
-        true
-    } else {
-        crate::log::error(&format!(
-            "Auto power mode: --apply-power-unlock {mode} did not apply ({outcome:?})"
-        ));
-        false
+    match outcome {
+        honor_platform::privileged::CommandOutcome::Applied { .. } => {
+            crate::backend::record_performance_mode_write(true, None);
+            true
+        }
+        honor_platform::privileged::CommandOutcome::Failed { message, .. } => {
+            crate::backend::record_performance_mode_write(false, message.as_deref());
+            crate::log::error(&format!(
+                "Auto power mode: --apply-power-unlock {mode} did not apply ({message:?})"
+            ));
+            false
+        }
+        other => {
+            crate::log::error(&format!(
+                "Auto power mode: --apply-power-unlock {mode} did not apply ({other:?})"
+            ));
+            false
+        }
     }
 }
 

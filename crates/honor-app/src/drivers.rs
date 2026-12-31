@@ -25,20 +25,21 @@ use honor_core::i18n::Locale;
 use honor_net::drivers::{
     add_missing_catalog_components, are_all_components_answered, check_driver_package_availability,
     check_platform, collect_answered_component_ids, compare_version_parts, compare_versions,
-    driver_package_directory, extract_archive, extract_archive_with_budget,
-    extract_nested_archives_safely, get_download_url, get_support_json,
-    has_conflicting_tied_offerings, is_comparable_version, is_newer_version,
+    driver_package_directory, evaluate_support_match, extract_archive,
+    extract_archive_with_budget, extract_nested_archives_safely, get_download_url,
+    get_support_json, has_conflicting_tied_offerings, is_comparable_version, is_newer_version,
     is_offline_revocation_status, is_pe_executable, is_zip_package, known_support_offerings,
     normalize_release_date, normalize_support_title, parse_catalog_categories,
     parse_service_packages, parse_support_products, parse_transfer_result_json,
     pnputil_export_arguments, pnputil_failure_detail, pnputil_import_arguments,
     preferred_support_endpoints, program_data_result_directory, run_pnputil,
-    select_support_offerings, should_accept_result, should_paint_row_as_updated,
+    should_accept_result, should_paint_row_as_updated,
     stable_support_component_id, support_component_id, transfer_result_file, try_product_list,
     version_parts, DriverAvailability, DriverCheckResult, DriverComponent, DriverDownloadPhase,
     DriverDownloadProgress, DriverUpdate, ExtractionBudget, MachineIdentity, SupportEndpoint,
     SupportPackage, UiLanguage, CHINESE_PACKAGE_ENDPOINT, COMPONENT_CATALOG, LAPTOP_PRODUCT_ID,
-    PNPUTIL_TIMEOUT, REBOOT_REQUIRED_EXIT_CODE, SUPPORT_REQUEST_CONCURRENCY,
+    MAX_ARCHIVE_ENTRIES, MAX_ENTRY_BYTES, PNPUTIL_TIMEOUT, REBOOT_REQUIRED_EXIT_CODE,
+    SUPPORT_REQUEST_CONCURRENCY,
 };
 pub use honor_net::drivers::{DriverError, DriverTransferResult};
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,10 @@ pub struct DriverLastResult {
     pub text_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_count: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reboot_required: Option<bool>,
 }
 
 impl DriverLastResult {
@@ -94,6 +99,22 @@ impl DriverLastResult {
             kind: DriverResultKind::Ok,
             text_key: Some(text_key.into()),
             text: None,
+            package_count: None,
+            reboot_required: None,
+        }
+    }
+
+    pub fn ok_with_count(
+        text_key: impl Into<String>,
+        package_count: i32,
+        reboot_required: bool,
+    ) -> Self {
+        Self {
+            kind: DriverResultKind::Ok,
+            text_key: Some(text_key.into()),
+            text: None,
+            package_count: Some(package_count),
+            reboot_required: Some(reboot_required),
         }
     }
 
@@ -102,6 +123,8 @@ impl DriverLastResult {
             kind: DriverResultKind::Error,
             text_key: None,
             text: Some(text.into()),
+            package_count: None,
+            reboot_required: None,
         }
     }
 }
@@ -142,6 +165,12 @@ pub struct DriverState {
     pub progress: Option<u8>,
     #[serde(default)]
     pub transfer_kind: Option<DriverTransferKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_processed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_total: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_current: Option<String>,
     #[serde(default)]
     pub last_result: Option<DriverLastResult>,
     #[serde(default)]
@@ -1790,7 +1819,17 @@ fn resolve_support_offerings(
         }
     });
     let products = fetched.into_iter().flatten().collect::<Vec<_>>();
-    select_support_offerings(&products, machine)
+    let diagnosis = evaluate_support_match(&products, machine);
+    if diagnosis.offerings.is_empty() {
+        crate::log::info(&format!(
+            "HONOR support match on {}: basis={}, ambiguous={}, reason={}",
+            endpoint.country_code,
+            diagnosis.basis,
+            diagnosis.ambiguous,
+            diagnosis.reason.as_deref().unwrap_or("none")
+        ));
+    }
+    diagnosis.offerings
 }
 
 fn component_for_support_package(
@@ -2374,6 +2413,9 @@ pub fn state_from_components(info: &MachineInfo, components: &[DriverComponent])
         checked_at: None,
         progress: None,
         transfer_kind: None,
+        transfer_processed: None,
+        transfer_total: None,
+        transfer_current: None,
         last_result: None,
         entries,
     }
@@ -2422,6 +2464,9 @@ pub fn state_from_check_result(
         checked_at: None,
         progress: None,
         transfer_kind: None,
+        transfer_processed: None,
+        transfer_total: None,
+        transfer_current: None,
         last_result: None,
         entries,
     }
@@ -2771,6 +2816,9 @@ impl DriverService {
     pub fn begin_transfer(&mut self, kind: DriverTransferKind) {
         self.state.transfer_kind = Some(kind);
         self.state.progress = Some(0);
+        self.state.transfer_processed = None;
+        self.state.transfer_total = None;
+        self.state.transfer_current = None;
         self.state.last_result = None;
     }
 
@@ -2778,9 +2826,27 @@ impl DriverService {
         self.state.progress = Some(percent.min(100));
     }
 
+    pub fn update_transfer_progress_detail(
+        &mut self,
+        percent: u8,
+        processed: u32,
+        total: u32,
+        current: Option<String>,
+    ) {
+        self.state.progress = Some(percent.min(100));
+        self.state.transfer_processed = (total > 0).then_some(processed.min(total));
+        self.state.transfer_total = (total > 0).then_some(total);
+        self.state.transfer_current = current
+            .filter(|text| !text.is_empty())
+            .map(|text| text.chars().take(120).collect());
+    }
+
     pub fn finish_transfer(&mut self, result: Option<DriverLastResult>) {
         self.state.transfer_kind = None;
         self.state.progress = None;
+        self.state.transfer_processed = None;
+        self.state.transfer_total = None;
+        self.state.transfer_current = None;
         self.state.last_result = result;
     }
 
@@ -2839,10 +2905,14 @@ pub fn last_result_from_transfer(
     result: &DriverTransferResult,
 ) -> DriverLastResult {
     if result.succeeded {
-        DriverLastResult::ok(match kind {
-            DriverTransferKind::Export => "drivers.result.exported",
-            DriverTransferKind::Import => "drivers.result.imported",
-        })
+        DriverLastResult::ok_with_count(
+            match kind {
+                DriverTransferKind::Export => "drivers.result.exported",
+                DriverTransferKind::Import => "drivers.result.imported",
+            },
+            result.package_count,
+            result.reboot_required,
+        )
     } else {
         DriverLastResult::error(
             result
@@ -2850,6 +2920,96 @@ pub fn last_result_from_transfer(
                 .clone()
                 .unwrap_or_else(|| "The drivers could not be transferred.".to_string()),
         )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverTransferProgressRecord {
+    pub phase: String,
+    #[serde(default)]
+    pub processed_count: u32,
+    #[serde(default)]
+    pub total_count: u32,
+    #[serde(default)]
+    pub current_package: Option<String>,
+    #[serde(default)]
+    pub written_at_utc: Option<String>,
+}
+
+fn valid_progress_run_id(run_id: &str) -> bool {
+    run_id.len() == 32 && run_id.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+fn transfer_progress_path(run_id: Option<&str>) -> Option<PathBuf> {
+    let run_id = run_id.filter(|value| valid_progress_run_id(value))?;
+    Some(program_data_result_directory().join(format!("driver-transfer-progress-{run_id}.json")))
+}
+
+pub fn read_transfer_progress(run_id: &str) -> Option<DriverTransferProgressRecord> {
+    let path = transfer_progress_path(Some(run_id))?;
+    let bytes = fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn transfer_progress_percent(record: &DriverTransferProgressRecord) -> u8 {
+    let base = match record.phase.as_str() {
+        "preparing" => 5,
+        "exporting" => 10,
+        "extracting" => 30,
+        "installing" => 60,
+        "packing" | "saving" => {
+            if record.total_count > 0 {
+                let ratio = record.processed_count.min(record.total_count) as f64
+                    / record.total_count as f64;
+                (10.0 + ratio * 89.0).round() as u8
+            } else {
+                30
+            }
+        }
+        _ => 10,
+    };
+    base.clamp(1, 99)
+}
+
+fn write_transfer_progress(
+    run_id: Option<&str>,
+    phase: &str,
+    processed: u32,
+    total: u32,
+    current: Option<&str>,
+) {
+    let Some(path) = transfer_progress_path(run_id) else {
+        return;
+    };
+    let record = DriverTransferProgressRecord {
+        phase: phase.to_string(),
+        processed_count: processed,
+        total_count: total,
+        current_package: current.map(str::to_string),
+        written_at_utc: Some(utc_now_iso()),
+    };
+    let Ok(bytes) = serde_json::to_vec(&record) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let temp = path.with_extension(format!("{}.tmp", honor_platform::shell::new_guid_hex()));
+    let wrote = (|| -> io::Result<()> {
+        let mut file = File::create(&temp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, &path)
+    })();
+    if wrote.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+}
+
+fn remove_transfer_progress(run_id: Option<&str>) {
+    if let Some(path) = transfer_progress_path(run_id) {
+        let _ = fs::remove_file(path);
     }
 }
 
@@ -2879,6 +3039,11 @@ fn sanitize_file_name(value: &str) -> String {
 /// `{model}-drivers-{date}.zip`, matching the C# SaveFileDialog default name.
 pub fn default_export_file_name(model: &str, date: &str) -> String {
     format!("{}-drivers-{}.zip", sanitize_file_name(model), date)
+}
+
+/// Destination subfolder name for a folder driver backup.
+pub fn default_export_folder_name(model: &str, date: &str) -> String {
+    format!("{}-drivers-{}", sanitize_file_name(model), date)
 }
 
 fn documents_directory() -> PathBuf {
@@ -3076,13 +3241,54 @@ struct ZipEntryRecord {
 /// `honor-app` does not depend on the `zip` crate, and the archive only has to be readable
 /// by the safe extractor in `honor-net` / Windows Explorer, so a small deterministic writer
 /// avoids a new dependency.
+const TRANSFER_FILE_LOOP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
 pub fn write_zip_directory(source_directory: &Path, destination: &Path) -> Result<(), String> {
+    write_zip_directory_with_progress(source_directory, destination, None)
+}
+
+fn check_zip_export_limits(files: &[PathBuf]) -> Result<u64, String> {
+    if files.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(format!(
+            "Too many driver files for a zip backup ({}; archive limit is {MAX_ARCHIVE_ENTRIES}). Back up to a folder instead.",
+            files.len()
+        ));
+    }
+    let mut total: u64 = 0;
+    for path in files {
+        let length = fs::metadata(path)
+            .map_err(|error| format!("Could not inspect staged driver file: {error}"))?
+            .len();
+        if length > MAX_ENTRY_BYTES {
+            return Err(
+                "A driver file exceeds the zip archive limit (2 GiB). Back up to a folder instead."
+                    .to_string(),
+            );
+        }
+        total = total.saturating_add(length);
+        if total > u32::MAX as u64 {
+            return Err(
+                "Total driver size exceeds the zip archive limit. Back up to a folder instead."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(total)
+}
+
+fn write_zip_directory_with_progress(
+    source_directory: &Path,
+    destination: &Path,
+    run_id: Option<&str>,
+) -> Result<(), String> {
     let mut files = Vec::new();
     collect_files_recursive(source_directory, &mut files)
         .map_err(|error| format!("Could not enumerate staged drivers: {error}"))?;
-    if files.len() > u16::MAX as usize {
-        return Err("Too many files to export into one driver archive.".to_string());
-    }
+    check_zip_export_limits(&files)?;
+    let total_files = files.len();
+    write_transfer_progress(run_id, "packing", 0, total_files as u32, None);
+    let deadline = Instant::now() + TRANSFER_FILE_LOOP_TIMEOUT;
+    let mut last_progress = Instant::now() - Duration::from_secs(1);
     let mut writer = OpenOptions::new()
         .write(true)
         .create(true)
@@ -3091,7 +3297,10 @@ pub fn write_zip_directory(source_directory: &Path, destination: &Path) -> Resul
         .map_err(|error| format!("Could not create the driver archive: {error}"))?;
     let mut records: Vec<ZipEntryRecord> = Vec::with_capacity(files.len());
 
-    for file in &files {
+    for (index, file) in files.iter().enumerate() {
+        if Instant::now() >= deadline {
+            return Err("Writing the driver backup took too long.".to_string());
+        }
         let relative = file
             .strip_prefix(source_directory)
             .map_err(|error| format!("Could not resolve staged file path: {error}"))?;
@@ -3102,6 +3311,19 @@ pub fn write_zip_directory(source_directory: &Path, destination: &Path) -> Resul
             .join("/");
         if name.is_empty() || name.len() > u16::MAX as usize {
             return Err("Invalid file name in the driver archive.".to_string());
+        }
+        if index == 0 || last_progress.elapsed() >= Duration::from_millis(150) {
+            last_progress = Instant::now();
+            let current = relative
+                .file_name()
+                .and_then(|name| name.to_str());
+            write_transfer_progress(
+                run_id,
+                "packing",
+                (index + 1) as u32,
+                total_files as u32,
+                current,
+            );
         }
         let name_bytes = name.as_bytes();
         let local_offset = writer
@@ -3137,8 +3359,11 @@ pub fn write_zip_directory(source_directory: &Path, destination: &Path) -> Resul
                 break;
             }
             size = size.saturating_add(read as u64);
-            if size > u32::MAX as u64 {
-                return Err("A staged driver file is too large for the archive.".to_string());
+            if size > MAX_ENTRY_BYTES {
+                return Err(
+                    "A staged driver file is too large for the zip archive. Back up to a folder instead."
+                        .to_string(),
+                );
             }
             crc = update_crc32(crc, &buffer[..read]);
             writer.write_all(&buffer[..read]).map_err(io_message)?;
@@ -3161,6 +3386,7 @@ pub fn write_zip_directory(source_directory: &Path, destination: &Path) -> Resul
             local_offset: local_offset as u32,
         });
     }
+    write_transfer_progress(run_id, "packing", total_files as u32, total_files as u32, None);
 
     let central_offset = writer
         .stream_position()
@@ -3227,12 +3453,99 @@ fn move_replace(source: &Path, destination: &Path) -> io::Result<()> {
     }
 }
 
-fn execute_export(archive_path: &Path) -> Result<i32, String> {
+fn is_zip_export_target(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+}
+
+fn validate_export_folder_target(path: &Path) -> Result<(), String> {
+    if path.parent().is_none() {
+        return Err("Cannot back up drivers directly to a drive root.".to_string());
+    }
+    if path.file_name().is_none() {
+        return Err("The destination folder name is invalid.".to_string());
+    }
+    if path.exists() {
+        return Err("The destination folder already exists.".to_string());
+    }
+    Ok(())
+}
+
+fn copy_directory_with_progress(
+    source_directory: &Path,
+    destination: &Path,
+    run_id: Option<&str>,
+) -> Result<(), String> {
+    let mut files = Vec::new();
+    collect_files_recursive(source_directory, &mut files)
+        .map_err(|error| format!("Could not enumerate staged drivers: {error}"))?;
+    let total = files.len() as u32;
+    write_transfer_progress(run_id, "saving", 0, total, None);
+    let deadline = Instant::now() + TRANSFER_FILE_LOOP_TIMEOUT;
+    let mut last_progress = Instant::now() - Duration::from_secs(1);
+    fs::create_dir_all(destination)
+        .map_err(|error| format!("Could not create the destination folder: {error}"))?;
+    let mut buffer = vec![0u8; 81_920];
+    for (index, file) in files.iter().enumerate() {
+        if Instant::now() >= deadline {
+            return Err("Writing the driver backup took too long.".to_string());
+        }
+        let relative = file
+            .strip_prefix(source_directory)
+            .map_err(|error| format!("Could not resolve staged file path: {error}"))?;
+        if index == 0 || last_progress.elapsed() >= Duration::from_millis(150) {
+            last_progress = Instant::now();
+            let current = relative.file_name().and_then(|name| name.to_str());
+            write_transfer_progress(
+                run_id,
+                "saving",
+                (index + 1) as u32,
+                total,
+                current,
+            );
+        }
+        let target = destination.join(relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("Could not create the backup folder: {error}"))?;
+        }
+        let mut source = File::open(file)
+            .map_err(|error| format!("Could not read staged driver file: {error}"))?;
+        let mut dest = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map_err(|error| format!("Could not write the backup folder: {error}"))?;
+        loop {
+            let read = source
+                .read(&mut buffer)
+                .map_err(|error| format!("Could not read staged driver file: {error}"))?;
+            if read == 0 {
+                break;
+            }
+            dest.write_all(&buffer[..read])
+                .map_err(|error| format!("Could not write the backup folder: {error}"))?;
+        }
+        dest.sync_all()
+            .map_err(|error| format!("Could not finish the backup folder: {error}"))?;
+    }
+    write_transfer_progress(run_id, "saving", total, total, None);
+    Ok(())
+}
+
+fn execute_export(archive_path: &Path, run_id: Option<&str>) -> Result<i32, String> {
     if archive_path.as_os_str().is_empty() {
         return Err("No archive path was specified.".to_string());
     }
+    let is_zip = is_zip_export_target(archive_path);
+    if !is_zip {
+        validate_export_folder_target(archive_path)?;
+    }
+    write_transfer_progress(run_id, "preparing", 0, 0, None);
     let staging = create_staging_directory("DriverExport")?;
     let outcome = (|| -> Result<i32, String> {
+        write_transfer_progress(run_id, "exporting", 0, 0, None);
         let arguments = pnputil_export_arguments(&staging);
         crate::log::info(&format!(
             "Running pnputil /export-driver * {}",
@@ -3256,29 +3569,42 @@ fn execute_export(archive_path: &Path) -> Result<i32, String> {
                 pnputil_failure_detail(output.exit_code, &output.output)
             ));
         }
-        if let Some(parent) = archive_path.parent().filter(|path| !path.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("Could not create the export folder: {error}"))?;
-        }
-        let file_name = archive_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("drivers.zip");
-        let directory = archive_path
+        let parent_directory = archive_path
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let temp_path = directory.join(format!(
-            ".{file_name}.{}.tmp",
-            honor_platform::shell::new_guid_hex()
-        ));
-        if let Err(error) = write_zip_directory(&staging, &temp_path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(error);
-        }
-        if let Err(error) = move_replace(&temp_path, archive_path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(format!("Could not save the driver archive: {error}"));
+        fs::create_dir_all(parent_directory)
+            .map_err(|error| format!("Could not create the export folder: {error}"))?;
+        let file_name = archive_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| "Invalid backup path.".to_string())?;
+        if is_zip {
+            let temp_path = parent_directory.join(format!(
+                ".{file_name}.{}.tmp",
+                honor_platform::shell::new_guid_hex()
+            ));
+            if let Err(error) = write_zip_directory_with_progress(&staging, &temp_path, run_id) {
+                let _ = fs::remove_file(&temp_path);
+                return Err(error);
+            }
+            if let Err(error) = move_replace(&temp_path, archive_path) {
+                let _ = fs::remove_file(&temp_path);
+                return Err(format!("Could not save the driver archive: {error}"));
+            }
+        } else {
+            let temp_folder = parent_directory.join(format!(
+                ".{file_name}.{}.tmp",
+                honor_platform::shell::new_guid_hex()
+            ));
+            if let Err(error) = copy_directory_with_progress(&staging, &temp_folder, run_id) {
+                let _ = fs::remove_dir_all(&temp_folder);
+                return Err(error);
+            }
+            if let Err(error) = fs::rename(&temp_folder, archive_path) {
+                let _ = fs::remove_dir_all(&temp_folder);
+                return Err(format!("Could not create the backup folder: {error}"));
+            }
         }
         crate::log::info(&format!(
             "Exported {packages} driver package(s) to {}",
@@ -3287,15 +3613,18 @@ fn execute_export(archive_path: &Path) -> Result<i32, String> {
         Ok(packages)
     })();
     let _ = fs::remove_dir_all(&staging);
+    remove_transfer_progress(run_id);
     outcome
 }
 
-fn execute_import(source_path: &Path) -> Result<(i32, bool), String> {
+fn execute_import(source_path: &Path, run_id: Option<&str>) -> Result<(i32, bool), String> {
     if source_path.as_os_str().is_empty() {
         return Err("No driver source was specified.".to_string());
     }
+    write_transfer_progress(run_id, "preparing", 0, 0, None);
     let mut staging: Option<PathBuf> = None;
     let outcome = (|| -> Result<(i32, bool), String> {
+        write_transfer_progress(run_id, "extracting", 0, 0, None);
         let (arguments, packages) = if is_inf_file(source_path) {
             (pnputil_import_arguments(source_path, true), 1)
         } else {
@@ -3316,6 +3645,7 @@ fn execute_import(source_path: &Path) -> Result<(i32, bool), String> {
             }
             (pnputil_import_arguments(&directory, false), packages)
         };
+        write_transfer_progress(run_id, "installing", 0, packages.max(0) as u32, None);
         crate::log::info(&format!(
             "Running pnputil {}",
             arguments
@@ -3336,6 +3666,13 @@ fn execute_import(source_path: &Path) -> Result<(i32, bool), String> {
                 pnputil_failure_detail(output.exit_code, &output.output)
             ));
         }
+        write_transfer_progress(
+            run_id,
+            "installing",
+            packages.max(0) as u32,
+            packages.max(0) as u32,
+            None,
+        );
         crate::log::info(&format!(
             "Imported {packages} driver package(s) from {}",
             source_path.display()
@@ -3345,12 +3682,13 @@ fn execute_import(source_path: &Path) -> Result<(i32, bool), String> {
     if let Some(staging) = staging {
         let _ = fs::remove_dir_all(staging);
     }
+    remove_transfer_progress(run_id);
     outcome
 }
 
 fn export_internal(path: &Path, run_id: Option<&str>) -> (DriverTransferResult, bool) {
     let result_path = transfer_result_file(&program_data_result_directory(), run_id);
-    let mut result = match execute_export(path) {
+    let mut result = match execute_export(path, run_id) {
         Ok(packages) => success_result(packages, false),
         Err(message) => {
             crate::log::error(&format!("Driver export failed: {message}"));
@@ -3363,7 +3701,7 @@ fn export_internal(path: &Path, run_id: Option<&str>) -> (DriverTransferResult, 
 
 fn import_internal(path: &Path, run_id: Option<&str>) -> (DriverTransferResult, bool) {
     let result_path = transfer_result_file(&program_data_result_directory(), run_id);
-    let mut result = match execute_import(path) {
+    let mut result = match execute_import(path, run_id) {
         Ok((packages, reboot_required)) => success_result(packages, reboot_required),
         Err(message) => {
             crate::log::error(&format!("Driver import failed: {message}"));
@@ -4033,6 +4371,74 @@ mod tests {
         assert_eq!(format_os_version(10, 0, ""), "Microsoft Windows NT 10.0");
         assert_eq!(format_local_hms(9, 5, 7), "09:05:07");
         assert_eq!(format_date_parts(2026, 1, 2), "2026-01-02");
+    }
+
+    #[test]
+    fn folder_backup_copy_preserves_tree() {
+        let root = temp_dir("folder-copy");
+        let source = root.path().join("source");
+        fs::create_dir_all(source.join("nested")).unwrap();
+        fs::write(source.join("a.inf"), b"[Version]\n").unwrap();
+        fs::write(source.join("nested").join("b.sys"), b"driver-bytes").unwrap();
+        let destination = root.path().join("backup");
+        copy_directory_with_progress(&source, &destination, None).unwrap();
+        assert_eq!(fs::read(destination.join("a.inf")).unwrap(), b"[Version]\n");
+        assert_eq!(
+            fs::read(destination.join("nested").join("b.sys")).unwrap(),
+            b"driver-bytes"
+        );
+    }
+
+    #[test]
+    fn folder_backup_validation_and_progress_helpers() {
+        assert_eq!(
+            default_export_folder_name("HONOR MagicBook Pro 14 (ZQC-P)", "2026-12-30"),
+            "HONOR MagicBook Pro 14 (ZQC-P)-drivers-2026-12-30"
+        );
+        assert!(validate_export_folder_target(Path::new(r"C:\")).is_err());
+        let root = temp_dir("folder-target");
+        let existing = root.path().join("existing");
+        fs::create_dir_all(&existing).unwrap();
+        assert!(validate_export_folder_target(&existing).is_err());
+        let fresh = root.path().join("fresh-folder");
+        assert!(validate_export_folder_target(&fresh).is_ok());
+
+        let record = DriverTransferProgressRecord {
+            phase: "packing".to_string(),
+            processed_count: 5,
+            total_count: 10,
+            current_package: Some("a.inf".to_string()),
+            written_at_utc: None,
+        };
+        assert_eq!(transfer_progress_percent(&record), 55);
+        let preparing = DriverTransferProgressRecord {
+            phase: "preparing".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(transfer_progress_percent(&preparing), 5);
+    }
+
+    #[test]
+    fn transfer_last_result_carries_package_count() {
+        let exported = success_result(7, false);
+        let last = last_result_from_transfer(DriverTransferKind::Export, &exported);
+        assert_eq!(last.package_count, Some(7));
+        assert_eq!(last.reboot_required, Some(false));
+        assert_eq!(last.text_key.as_deref(), Some("drivers.result.exported"));
+        let imported = success_result(3, true);
+        let last = last_result_from_transfer(DriverTransferKind::Import, &imported);
+        assert_eq!(last.package_count, Some(3));
+        assert_eq!(last.reboot_required, Some(true));
+        assert_eq!(last.text_key.as_deref(), Some("drivers.result.imported"));
+    }
+
+    #[test]
+    fn zip_export_limits_match_restore_budget() {
+        let too_many: Vec<PathBuf> = (0..=MAX_ARCHIVE_ENTRIES)
+            .map(|index| PathBuf::from(format!("file-{index}.inf")))
+            .collect();
+        let error = check_zip_export_limits(&too_many).unwrap_err();
+        assert!(error.contains("folder"));
     }
 
     #[test]

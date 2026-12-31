@@ -463,8 +463,10 @@ fn entries_card(
 fn transfer_card(b: &mut Builder, lang: Lang, drivers: &Value, busy: bool, progress: Option<f64>) {
     let title = tr(lang, "drivers.transfer.title");
     let export_label = tr(lang, "drivers.transfer.export");
+    let export_folder_label = tr(lang, "drivers.transfer.exportFolder");
     let export_desc = tr(lang, "drivers.transfer.exportDesc");
     let import_label = tr(lang, "drivers.transfer.import");
+    let import_folder_label = tr(lang, "drivers.transfer.importFolder");
     let import_desc = tr(lang, "drivers.transfer.importDesc");
     let transfer_kind = sstr(drivers, &["transferKind"]);
     let last_result_text = drivers
@@ -472,6 +474,25 @@ fn transfer_card(b: &mut Builder, lang: Lang, drivers: &Value, busy: bool, progr
         .filter(|value| value.is_object())
         .map(|result| {
             let key = result.get("textKey").and_then(Value::as_str).unwrap_or("");
+            let count = result.get("packageCount").and_then(Value::as_i64);
+            if key == "drivers.result.exported" {
+                if let Some(count) = count {
+                    return trf(
+                        lang,
+                        "drivers.result.exportedCount",
+                        &[("count", count.to_string())],
+                    );
+                }
+            }
+            if key == "drivers.result.imported" {
+                if let Some(count) = count {
+                    return trf(
+                        lang,
+                        "drivers.result.importedCount",
+                        &[("count", count.to_string())],
+                    );
+                }
+            }
             if !key.is_empty() {
                 tr(lang, key)
             } else {
@@ -536,6 +557,16 @@ fn transfer_card(b: &mut Builder, lang: Lang, drivers: &Value, busy: bool, progr
             Some(cmd_action(cmd::DRIVERS_EXPORT, json!(null), "transfer")),
             busy,
         );
+        let export_folder_btn_y = export_btn_y + 34.0;
+        c.button(
+            left_x,
+            export_folder_btn_y,
+            &export_folder_label,
+            Some("folder"),
+            ButtonStyle::Secondary,
+            Some(cmd_action(cmd::DRIVERS_EXPORT_FOLDER, json!(null), "transfer")),
+            busy,
+        );
 
         c.text(
             Rect::new(right_x, y0, col_w, import_title_h),
@@ -572,8 +603,20 @@ fn transfer_card(b: &mut Builder, lang: Lang, drivers: &Value, busy: bool, progr
             Some(cmd_action(cmd::DRIVERS_IMPORT, json!(null), "transfer")),
             busy,
         );
+        let import_folder_btn_y = import_btn_y + 34.0;
+        c.button(
+            right_x,
+            import_folder_btn_y,
+            &import_folder_label,
+            Some("folder"),
+            ButtonStyle::Secondary,
+            Some(cmd_action(cmd::DRIVERS_IMPORT_FOLDER, json!(null), "transfer")),
+            busy,
+        );
 
-        c.y = (export_btn_y + 30.0).max(import_btn_y + 30.0) + 14.0;
+        c.y = (export_folder_btn_y + 30.0)
+            .max(import_folder_btn_y + 30.0)
+            + 14.0;
 
         if let Some(progress) = progress {
             let pct = progress.clamp(0.0, 100.0);
@@ -603,6 +646,42 @@ fn transfer_card(b: &mut Builder, lang: Lang, drivers: &Value, busy: bool, progr
                 true,
             );
             c.y = y + h + 8.0;
+            let processed = drivers.get("transferProcessed").and_then(Value::as_u64);
+            let total = drivers.get("transferTotal").and_then(Value::as_u64);
+            if let (Some(processed), Some(total)) = (processed, total) {
+                let current = sstr(drivers, &["transferCurrent"]);
+                let detail = if current.is_empty() {
+                    trf(
+                        lang,
+                        "drivers.transfer.count",
+                        &[("processed", processed.to_string()), ("total", total.to_string())],
+                    )
+                } else {
+                    trf(
+                        lang,
+                        "drivers.transfer.current",
+                        &[
+                            ("processed", processed.to_string()),
+                            ("total", total.to_string()),
+                            ("name", current),
+                        ],
+                    )
+                };
+                let detail_h = c.measure(&detail, 10.0, false, c.width).1;
+                let detail_y = c.y;
+                let muted = c.theme.muted;
+                c.text(
+                    Rect::new(c.left, detail_y, c.width, detail_h + 1.0),
+                    &detail,
+                    10.0,
+                    muted,
+                    false,
+                    TextAlign::Left,
+                    TextVAlign::Top,
+                    true,
+                );
+                c.y = detail_y + detail_h + 8.0;
+            }
         }
         if !last_result_text.is_empty() {
             c.hint_box(&last_result_text, false);

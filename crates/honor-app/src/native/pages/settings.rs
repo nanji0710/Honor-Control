@@ -692,6 +692,9 @@ fn selftest_card(b: &mut Builder, lang: Lang, s: &Value) {
             c.y += 8.0;
             let supported = st.get("supported").and_then(number_i64).unwrap_or(0);
             let unsupported = st.get("unsupported").and_then(number_i64).unwrap_or(0);
+            let not_present = st.get("notPresent").and_then(number_i64).unwrap_or(0);
+            let unavailable = st.get("unavailable").and_then(number_i64).unwrap_or(0);
+            let unverified = st.get("unverified").and_then(number_i64).unwrap_or(0);
             let attention = st.get("attention").and_then(number_i64).unwrap_or(0);
             let summary = trf(
                 lang,
@@ -699,6 +702,9 @@ fn selftest_card(b: &mut Builder, lang: Lang, s: &Value) {
                 &[
                     ("supported", supported.to_string()),
                     ("unsupported", unsupported.to_string()),
+                    ("notPresent", not_present.to_string()),
+                    ("unavailable", unavailable.to_string()),
+                    ("unverified", unverified.to_string()),
                     ("attention", attention.to_string()),
                 ],
             );

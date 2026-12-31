@@ -43,8 +43,8 @@
 | Audio | Vendor-based speaker profiles when a backend is detected (Nahimic / HONOR Histen with Awinic / standalone Awinic / DTS:X Ultra) and microphone pickup (Realtek / Senary / ForteMedia); call noise reduction appears only when a supported backend is detected | Panel |
 | System status & quick access | CPU temperature/load/power, fan speed, battery temperature and charge/discharge power, memory, GPU VRAM/temperature/utilization/power (NVML read in a short-lived helper so the UI process stays light), network speed, and Overview quick tiles | Overview page |
 | HONOR services | Disable or restore HONOR PC Manager background services and QiAnXin protection (risky actions ask for confirmation) | Panel |
-| Drivers & BIOS | Look up BIOS/driver updates in HONOR's official catalogue, download with verification; export/import third-party driver backups | Drivers & BIOS page |
-| Utilities & settings | Hardware compatibility self-test, light/dark interface and Windows theme switch, wallpaper sync, three-language UI, always-on-top, start with Windows, Windows power-mode auto-switch and low-battery/low-power-charger alerts, background update checks, application self-update, cleanup and uninstall (revokes camera/ACPI ACL grants and cleans touchscreen state) | Settings page, tray menu |
+| Drivers & BIOS | Look up BIOS/driver updates in HONOR's official catalogue, download with verification; back up/restore third-party drivers (zip or folder; restore from zip/INF/folder) | Drivers & BIOS page |
+| Utilities & settings | Hardware compatibility self-test (six-state classification with offline diagnostics), light/dark interface and Windows theme switch, wallpaper sync, three-language UI, always-on-top, start with Windows, Windows power-mode auto-switch and low-battery/low-power-charger alerts, background update checks, application self-update, cleanup and uninstall (revokes camera/ACPI ACL grants and cleans touchscreen state) | Settings page, tray menu |
 
 A feature appears only when runtime probing finds the current hardware, firmware command or vendor backend; capabilities are not hardcoded to a model or fixed device list. Performance modes and the available Smart / Performance / HUNTER subset come from HNSDK capability flags plus a read-only BIOS probe; charge limit, one-time charge, keyboard backlight (and timeout), Fn lock, lid-open power-on and performance mode are gated by read-only WMI probes (`0x1103`, `0x1306`, `0x1206`, `0x0604`, `0x1E06`, `0x0E04`, and so on); refresh rate requires enumerated internal-display modes and external brightness requires a DDC/CI probe; the touchpad is discovered from its HID vendor collection (`FF00:0001`) and HWID at runtime and validated with the `0E F0` capability query/write instead of a fixed VID/PID whitelist, with pressure and vibration shown only for the older 9-byte force pad; audio cards follow detected vendor backends; colour/screen modes follow the IGCL/ADL pipeline and panel data; HNSDK fan levels, CPU limits, GPU overclock and tuning profiles follow the installed SDK capabilities and the enabled HunterCamp XML block matched to the runtime GPU name. When a read-only probe cannot decide (permissions or timeout), the legacy card stays visible and real write results are still reported.
 
@@ -102,7 +102,7 @@ Open the **Drivers & BIOS** page from the sidebar to view the BIOS version and d
 - Looks up BIOS, driver and software updates for this machine in HONOR's official update platform and support site: green means up to date, red means an update is available, grey means the installed version could not be determined.
 - Click **Download** to fetch an update. Only official HONOR domains are accepted; SHA-256 is verified when the server provides it, and archives are extracted safely and their `.exe` files have their digital signatures checked.
 - **Nothing is installed automatically.** You decide whether to run any downloaded installer.
-- Export third-party system drivers to a zip backup, or restore them from a zip or `.inf` file. Export and import each require one UAC confirmation and run `pnputil`.
+- Back up third-party system drivers to a zip archive or a new folder, and restore them from a zip, `.inf` file or folder. Each backup or restore requires one UAC confirmation and runs `pnputil`; progress shows the phase, processed count, current file and percentage, and completion reports the processed package count.
 - Updates for the app itself live in **Settings → About & updates**; the Drivers & BIOS page does not update the application.
 
 ## Network and privacy
@@ -225,7 +225,8 @@ To remove only the **privileged task**, run `HonorMagicBookHelper.exe --uninstal
 | Log (up to 1 MB, one old log kept) | `%LocalAppData%\HonorMagicBookHelper\HonorMagicBookHelper.log` |
 | Battery report (overwritten each export) | `%LocalAppData%\HonorMagicBookHelper\battery-report.html` |
 | Hardware self-test report | `%LocalAppData%\HonorMagicBookHelper\hardware-self-test.txt` |
-| Driver transfer results | `%ProgramData%\HonorMagicBookHelper\driver-transfer-{runId}.json`, `driver-transfer.json` |
+| Hardware capability snapshot cache | `%LocalAppData%\HonorMagicBookHelper\capability-snapshot.json` |
+| Driver transfer results and live progress | `%ProgramData%\HonorMagicBookHelper\driver-transfer-{runId}.json`, `driver-transfer-progress-{runId}.json`, `driver-transfer.json` |
 | Driver staging folder | `%ProgramData%\HonorMagicBookHelper\Staging\` |
 | PC Manager call noise reduction state | `HKCU\SOFTWARE\HONOR\PCManager\SmartAudio\CallNoiseStatus`, updated only when the subkey already exists and a manual change succeeds |
 | Temporary downloads (auto-cleaned) | `%LocalAppData%\HonorMagicBookHelper\DriverUpdates`, `…\AppUpdates` |
@@ -259,7 +260,7 @@ For scripted use, run the following commands from an elevated terminal. The `--s
 | `--enable-diagnostic-policy` | Enables the Windows Diagnostic Policy Service to repair battery report export |
 | `--install-privileged-tasks` | Registers the privileged scheduled task for the current executable path |
 | `--uninstall-privileged-tasks` | Removes the privileged scheduled task (including legacy task names) |
-| `--export-drivers <archive.zip>` | Exports third-party drivers |
+| `--export-drivers <archive.zip\|folder>` | Backs up third-party drivers (zip archive or new folder) |
 | `--import-drivers <archive.zip\|folder\|file.inf>` | Imports and installs drivers |
 
 For these commands, `0` means success, `1` means failure and `2` indicates invalid arguments or failed cleanup; `--remove-privileged-task` returns `3` while another hardware command is still active.
