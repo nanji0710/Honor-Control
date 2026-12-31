@@ -69,7 +69,7 @@
 
 ### SmartScreen 与文件校验
 
-发布页的 `.exe` 由 [GitHub Actions](.github/workflows/build.yml) 直接从公开源码构建，未购买商业代码签名证书，因此首次运行可能触发 Windows SmartScreen 或杀毒软件提示。你可以在 PowerShell 中核对下载文件的 SHA-256 是否与 GitHub Releases 页面显示的摘要一致，或按[开发者与反馈](#开发者与反馈)一节自行从源码编译：
+发布页的 `.exe` 由公开源码构建（仓库附带 [GitHub Actions](.github/workflows/build.yml) 构建工作流，也可按[开发者与反馈](#开发者与反馈)一节自行编译），未购买商业代码签名证书，因此首次运行可能触发 Windows SmartScreen 或杀毒软件提示。你可以在 PowerShell 中核对下载文件的 SHA-256 是否与 GitHub Releases 页面显示的摘要一致：
 
 ```powershell
 Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256

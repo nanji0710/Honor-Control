@@ -68,7 +68,7 @@ The **Quick access** section on the Overview page defaults to six tiles: battery
 
 ### SmartScreen and file verification
 
-Release binaries are built directly from public source by [GitHub Actions](.github/workflows/build.yml) without a commercial code-signing certificate, so Windows SmartScreen or antivirus tools may warn on first launch. You can verify the downloaded file's SHA-256 against the digest shown on the GitHub Releases page, or build it yourself from source (see [Developers and feedback](#developers-and-feedback)):
+Release binaries are built from public source (the repository includes a [GitHub Actions](.github/workflows/build.yml) build workflow and can also be compiled locally per [Developers and feedback](#developers-and-feedback)); no commercial code-signing certificate is used, so Windows SmartScreen or antivirus tools may warn on first launch. You can verify the downloaded file's SHA-256 against the digest shown on the GitHub Releases page:
 
 ```powershell
 Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
