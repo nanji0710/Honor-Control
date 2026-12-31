@@ -1,3 +1,11 @@
+## Honor Control 3.3.1
+
+Fixed:
+
+- Panel creation now picks the real Windows/configured theme before the first frame, applies DWM theming before showing the window, and prewarms state in the background at startup, removing the black loading flash when the panel opens.
+- Overview quick access is editable again: **Edit / Done**, move left/right, remove, add from supported unused tiles (up to 8) and restore defaults, persisted through `tiles.set`; Esc leaves edit mode. Stat cards in each row now share a uniform row height so progress-bar cards no longer stretch below their neighbors.
+- Fan-level capability stays visible on Hunter-capable devices whenever HNSDK exposes the fan-level API, even when the current performance mode reports zero levels; the observed level maximum is remembered and fan writes in non-HUNTER modes report a clear message instead of hiding the card.
+
 ## Honor Control 3.3.0
 
 Added:
@@ -24,9 +32,6 @@ Changed:
 
 Fixed:
 
-- Panel creation now picks the real Windows/configured theme before the first frame, applies DWM theming before showing the window, and prewarms state in the background at startup, removing the black loading flash when the panel opens.
-- Overview quick access is editable again: **Edit / Done**, move left/right, remove, add from supported unused tiles (up to 8) and restore defaults, persisted through `tiles.set`; Esc leaves edit mode. Stat cards in each row now share a uniform row height so progress-bar cards no longer stretch below their neighbors.
-- Fan-level capability stays visible on Hunter-capable devices whenever HNSDK exposes the fan-level API, even when the current performance mode reports zero levels; the observed level maximum is remembered and fan writes in non-HUNTER modes report a clear message instead of hiding the card.
 - Staged CPU power-limit and GPU-mode helpers no longer need `WebView2Loader.dll`.
 - Touchpad edge/corner gestures are re-applied at startup (firmware resets them on reconnect/resume).
 - Fan noise environment modes are hidden when HNSDK fan levels are supported; "Bind current path" asks for elevation and returns immediately when already ready; self-test report paths wrap in the card.
