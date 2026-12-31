@@ -110,20 +110,6 @@ fn wait_child(child: &mut Child, timeout: Duration) -> Result<bool, String> {
     }
 }
 
-/// GNU builds import WebView2Loader.dll at process load; the staged helper is a
-/// copy of this exe, so the loader has to sit beside it too. MSVC builds link
-/// the loader statically and have no such file to copy.
-fn stage_runtime_loader(source: &Path, helper_dir: &Path) {
-    let Some(directory) = source.parent() else {
-        return;
-    };
-    let loader = directory.join("WebView2Loader.dll");
-    if loader.is_file() {
-        let destination = helper_dir.join("WebView2Loader.dll");
-        let _ = sync_file(&loader, &destination);
-    }
-}
-
 fn sync_file(source: &Path, destination: &Path) -> Result<(), String> {
     let source_meta = fs::metadata(source).map_err(|error| error.to_string())?;
     if let Ok(dest_meta) = fs::metadata(destination) {
@@ -371,6 +357,46 @@ pub fn read_gpu_sensors() -> GpuSensorValues {
     guard.read()
 }
 
+/// Reads the first NVIDIA adapter name through NVML. Only call this from a
+/// short-lived helper: the main UI process must never load `nvml.dll`.
+pub fn probe_gpu_name() -> Option<String> {
+    type NvmlGetNameFn = unsafe extern "C" fn(*mut c_void, *mut std::ffi::c_char, u32) -> i32;
+    let library = DynamicLibrary::load("nvml.dll")?;
+    let init: NvmlInitFn = library.symbol("nvmlInit_v2")?;
+    let shutdown: NvmlShutdownFn = library.symbol("nvmlShutdown")?;
+    let get_count: NvmlGetCountFn = library.symbol("nvmlDeviceGetCount_v2")?;
+    let get_handle: NvmlGetHandleFn = library.symbol("nvmlDeviceGetHandleByIndex_v2")?;
+    let get_name: NvmlGetNameFn = library.symbol("nvmlDeviceGetName")?;
+    if unsafe { init() } != 0 {
+        return None;
+    }
+    let mut result = None;
+    let mut count = 0u32;
+    if unsafe { get_count(&mut count) } == 0 && count > 0 {
+        for index in 0..count {
+            let mut device: *mut c_void = std::ptr::null_mut();
+            if unsafe { get_handle(index, &mut device) } != 0 {
+                continue;
+            }
+            let mut buffer = [0i8; 128];
+            if unsafe { get_name(device, buffer.as_mut_ptr(), buffer.len() as u32) } == 0 {
+                let text = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }
+                    .to_string_lossy()
+                    .trim()
+                    .to_string();
+                if !text.is_empty() {
+                    result = Some(text);
+                    break;
+                }
+            }
+        }
+    }
+    unsafe {
+        let _ = shutdown();
+    }
+    result
+}
+
 // ===========================================================================
 // HONOR HNSDK
 // ===========================================================================
@@ -382,6 +408,7 @@ pub struct HnSdkCapabilities {
     pub system_fan_support: bool,
     pub high_performance_mode_able: bool,
     pub hunter_mode_able: bool,
+    pub mode_flags_available: bool,
     pub is_5070ti_gpu: bool,
     pub support_mode: i32,
 }
@@ -409,9 +436,18 @@ fn hnsdk_candidate_paths(program_files: &Path) -> Vec<PathBuf> {
     ]
 }
 
-/// Installed HNSDK.dll candidate paths in the same order as `HonorHnsdk`.
+/// Installed HNSDK.dll candidate paths in the same order as `HonorHnsdk`,
+/// checked under every plausible Program Files root.
 pub fn hnsdk_candidate_paths_default() -> Vec<PathBuf> {
-    hnsdk_candidate_paths(&shell::program_files_dir())
+    let mut paths = Vec::new();
+    for root in shell::program_files_dirs() {
+        for candidate in hnsdk_candidate_paths(&root) {
+            if !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
+    }
+    paths
 }
 
 fn invoke_bool(function: Option<HnsdkBoolFn>) -> bool {
@@ -502,6 +538,8 @@ impl HnSdk {
             system_fan_support: invoke_bool(is_system_fan_support),
             high_performance_mode_able: invoke_bool(is_high_performance_mode_able),
             hunter_mode_able: invoke_bool(is_hunter_mode_able),
+            mode_flags_available: is_high_performance_mode_able.is_some()
+                || is_hunter_mode_able.is_some(),
             is_5070ti_gpu: invoke_bool(is_5070ti_gpu),
             support_mode: invoke_int(get_support_mode),
         };
@@ -574,6 +612,29 @@ impl HnSdk {
 
     pub fn is_5070ti_gpu(&self) -> bool {
         self.capabilities.is_5070ti_gpu
+    }
+
+    pub fn supports_high_performance_mode(&self) -> bool {
+        self.capabilities.high_performance_mode_able
+    }
+
+    pub fn supports_hunter_mode(&self) -> bool {
+        self.capabilities.hunter_mode_able
+    }
+
+    /// False when the installed SDK predates the per-mode query exports; the
+    /// caller then falls back to the BIOS mode read instead of treating both
+    /// flags as unsupported.
+    pub fn mode_flags_available(&self) -> bool {
+        self.capabilities.mode_flags_available
+    }
+
+    pub fn support_mode(&self) -> i32 {
+        self.capabilities.support_mode
+    }
+
+    pub fn fan_level_count(&self) -> i32 {
+        self.capabilities.fan_level_count
     }
 
     /// Applies both GPU offsets in MHz (converted to kHz); a half-applied pair
@@ -855,7 +916,6 @@ pub fn stage_cpu_power_helper() -> Result<PathBuf, String> {
         .map_err(|error| format!("Could not stage the CPU power limit helper: {error}"))?;
     sync_file(&source, &helper)
         .map_err(|_| "Could not update the CPU power limit helper.".to_string())?;
-    stage_runtime_loader(&source, helper_dir);
     sync_file(&os2soc, &helper_dll).map_err(|_| {
         "Could not copy OS2SOCService.dll next to the CPU power limit helper.".to_string()
     })?;
@@ -1092,7 +1152,6 @@ pub fn stage_gpu_mode_helper() -> Result<PathBuf, String> {
         .map_err(|error| format!("Could not stage the graphics mode helper: {error}"))?;
     sync_file(&source, &helper)
         .map_err(|error| format!("Could not stage the graphics mode helper: {error}"))?;
-    stage_runtime_loader(&source, helper_dir);
     Ok(helper)
 }
 

@@ -82,10 +82,35 @@ pub fn program_data_dir() -> PathBuf {
 }
 
 /// Program Files directory used when looking for HONOR installations.
+///
+/// Prefer the 64-bit view (`ProgramW6432`) so a 32-bit process still sees
+/// 64-bit HONOR installs; `ProgramFiles(x86)` is only a fallback on machines
+/// with an unusual layout.
 pub fn program_files_dir() -> PathBuf {
-    env_path("ProgramFiles")
-        .or_else(|| env_path("ProgramW6432"))
+    env_path("ProgramW6432")
+        .or_else(|| env_path("ProgramFiles"))
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+}
+
+/// All plausible Program Files roots in priority order, deduplicated.
+pub fn program_files_dirs() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for variable in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(path) = env_path(variable) {
+            if !roots.iter().any(|existing: &PathBuf| {
+                normalize_path_for_compare(existing) == normalize_path_for_compare(&path)
+            }) {
+                roots.push(path);
+            }
+        }
+    }
+    let standard = PathBuf::from(r"C:\Program Files");
+    if !roots.iter().any(|existing| {
+        normalize_path_for_compare(existing) == normalize_path_for_compare(&standard)
+    }) {
+        roots.push(standard);
+    }
+    roots
 }
 
 /// `DOMAIN\user` or `COMPUTER\user`, the same shape as

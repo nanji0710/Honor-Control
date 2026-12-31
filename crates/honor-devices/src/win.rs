@@ -10,7 +10,7 @@ use windows::Win32::Foundation::{GetLastError, ERROR_SUCCESS, HLOCAL};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW,
     RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW, HKEY, KEY_READ, KEY_WRITE, REG_DWORD,
-    REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
+    REG_EXPAND_SZ, REG_MULTI_SZ, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
 };
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
@@ -161,7 +161,7 @@ pub(crate) fn enum_string_values(root: HKEY, subkey: &str) -> Vec<(String, Strin
             break;
         }
         let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
-        if value_type == REG_SZ || value_type == REG_EXPAND_SZ {
+        if value_type == REG_SZ || value_type == REG_EXPAND_SZ || value_type == REG_MULTI_SZ {
             let mut data_buf = vec![0u16; (data_len as usize).div_ceil(2).max(1)];
             let mut bytes = data_len;
             let status = unsafe {
@@ -177,7 +177,17 @@ pub(crate) fn enum_string_values(root: HKEY, subkey: &str) -> Vec<(String, Strin
                 )
             };
             if status == ERROR_SUCCESS {
-                result.push((name, from_wide(&data_buf)));
+                if value_type == REG_MULTI_SZ {
+                    let usable = (bytes as usize / 2).min(data_buf.len());
+                    for part in data_buf[..usable].split(|unit| *unit == 0) {
+                        if part.is_empty() {
+                            continue;
+                        }
+                        result.push((name.clone(), String::from_utf16_lossy(part)));
+                    }
+                } else {
+                    result.push((name, from_wide(&data_buf)));
+                }
             }
         }
         index += 1;

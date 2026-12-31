@@ -2004,10 +2004,28 @@ fn overview_tile_command(app: &App, id: &str) -> Option<(&'static str, Value)> {
             Some((pcmd::POWER_SET_BATTERY_MODE, json!(order[(idx + 1) % order.len()])))
         }
         "performance" => {
-            let order = ["Smart", "Performance", "Hunter"];
+            let order: Vec<String> = state
+                .pointer("/capabilities/performanceModeList")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .filter(|modes: &Vec<String>| !modes.is_empty())
+                .unwrap_or_else(|| {
+                    vec![
+                        "Smart".to_string(),
+                        "Performance".to_string(),
+                        "Hunter".to_string(),
+                    ]
+                });
             let current = d.get("performanceMode").and_then(Value::as_str).unwrap_or("Smart");
-            let idx = order.iter().position(|m| *m == current).unwrap_or(0);
-            Some((pcmd::POWER_SET_PERFORMANCE_MODE, json!(order[(idx + 1) % order.len()])))
+            let idx = order.iter().position(|m| m == current).unwrap_or(0);
+            let next = &order[(idx + 1) % order.len()];
+            Some((pcmd::POWER_SET_PERFORMANCE_MODE, json!(next)))
         }
         "refresh_rate" => {
             let rates: Vec<u32> = disp
@@ -2706,6 +2724,7 @@ fn start_background_services(app: &Arc<App>, guard: SingleInstanceGuard) {
             let (title, body) = notification_text(lang, &EventNotification::PerformanceMode(enabled));
             perf_bridge.post(UiEvent::Notify { title, body });
         }
+        backend::invalidate_hnsdk_probe();
         refresh_if_panel(&perf_bridge);
     };
 

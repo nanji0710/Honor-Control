@@ -435,13 +435,8 @@ const TOUCHPAD_MINIMUM_CAPABILITY_REPORT_LENGTH: usize = 5;
 const TOUCHPAD_VENDOR_USAGE_PAGE: u16 = 0xFF00;
 const TOUCHPAD_VENDOR_USAGE: u16 = 0x0001;
 const TOUCHPAD_ENUMERATION_RETRY_DELAY: Duration = Duration::from_secs(5);
-const GOODIX_FORCE_PAD_MARKER: &str = "GoodixForcePad";
+const TOUCHPAD_HWID_MARKERS: [&str; 3] = ["forcepad", "touchpad", "goodix"];
 const HONOR_HWID_KEY_PATH: &str = r"SOFTWARE\HONOR\HWID";
-
-/// Fallback VID/PID whitelist used when the HWID key has no GoodixForcePad
-/// entry (the 2026 generation entry is VID_347D:7853).
-pub const SUPPORTED_TOUCHPAD_DEVICES: [(u16, u16); 3] =
-    [(0x27C6, 0x0F9A), (0x35CC, 0x0104), (0x347D, 0x7853)];
 
 /// True for the 9-byte force-pad layout carrying pressure (0x01) and haptics (0x02).
 pub fn force_pad_feel_supported(output_report_length: u16) -> bool {
@@ -485,16 +480,18 @@ fn find_hex_token(segment: &str, prefix: &str) -> Option<u16> {
 }
 
 /// Extracts unique VID/PID pairs from `HKLM\SOFTWARE\HONOR\HWID` entries
-/// whose name contains GoodixForcePad. Every semicolon/comma segment is parsed
-/// independently so a VID from one token never pairs with a PID from another.
+/// whose name mentions a touchpad marker. Every semicolon/comma segment is
+/// parsed independently so a VID from one token never pairs with a PID from
+/// another. Unknown touchpads are still found by the live HID probe.
 pub fn parse_touchpad_hardware_ids(entries: &[(String, String)]) -> Vec<(u16, u16)> {
     let mut result = Vec::new();
     let mut seen = HashSet::new();
     for (name, value) in entries {
+        let lower_name = name.to_ascii_lowercase();
         if name.trim().is_empty()
-            || !name
-                .to_ascii_lowercase()
-                .contains(&GOODIX_FORCE_PAD_MARKER.to_ascii_lowercase())
+            || !TOUCHPAD_HWID_MARKERS
+                .iter()
+                .any(|marker| lower_name.contains(marker))
             || value.trim().is_empty()
         {
             continue;
@@ -519,20 +516,6 @@ pub fn parse_touchpad_hardware_ids(entries: &[(String, String)]) -> Vec<(u16, u1
         }
     }
     result
-}
-
-pub fn merge_touchpad_candidates(
-    primary: &[(u16, u16)],
-    fallback: &[(u16, u16)],
-) -> Vec<(u16, u16)> {
-    let mut merged = Vec::new();
-    let mut seen = HashSet::new();
-    for &pair in primary.iter().chain(fallback.iter()) {
-        if seen.insert(pair) {
-            merged.push(pair);
-        }
-    }
-    merged
 }
 
 /// Decodes one gesture bit from a `0E F0` capability report using the vendor
@@ -595,6 +578,129 @@ pub fn is_plausible_capability_report(report: &[u8]) -> bool {
     report[2..].iter().any(|&value| value != 0)
 }
 
+fn is_touchpad_vendor_collection(device: &HidDeviceInfo) -> bool {
+    device.usage_page == TOUCHPAD_VENDOR_USAGE_PAGE
+        && device.usage == TOUCHPAD_VENDOR_USAGE
+        && device.output_report_length >= 3
+}
+
+/// Sends `0E F0 00` to a vendor collection and waits briefly for a plausible
+/// capability reply. Returns `(write_succeeded, report)`; the report is only
+/// returned when it is a valid `0E F0` bitmap.
+#[cfg(windows)]
+fn probe_vendor_collection(device: &HidDeviceInfo) -> (bool, Option<Vec<u8>>) {
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::Storage::FileSystem::ReadFile;
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    let Ok(read_handle) = device.open_for_reading() else {
+        return (false, None);
+    };
+    let Ok(write_handle) = device.open_for_write() else {
+        return (false, None);
+    };
+    let Ok(event) = (unsafe {
+        CreateEventW(None, false, false, windows::core::PCWSTR::null())
+    }) else {
+        return (false, None);
+    };
+    let _event_guard = EventHandle(event);
+    let mut buffer = vec![0u8; device.input_report_length.max(64) as usize];
+    let mut overlapped = OVERLAPPED::default();
+    overlapped.hEvent = event;
+    let mut bytes = 0u32;
+    let read_result = unsafe {
+        ReadFile(
+            read_handle.raw_handle(),
+            Some(&mut buffer),
+            Some(&mut bytes),
+            Some(&mut overlapped),
+        )
+    };
+    let pending = match &read_result {
+        Ok(()) => false,
+        Err(error) => win32_code_from_error(error) == 997,
+    };
+    let report = build_touchpad_report(
+        device.output_report_length,
+        TOUCHPAD_GESTURE_SUPPORT_QUERY_COMMAND,
+        0,
+    );
+    let write_ok = if uses_hid_set_output_report(device.output_report_length) {
+        write_handle.set_output_report(&report).is_ok()
+    } else {
+        write_handle
+            .write_report(&report)
+            .map(|written| written as usize == report.len())
+            .unwrap_or(false)
+    };
+    let cancel_read = || unsafe {
+        let _ = CancelIoEx(read_handle.raw_handle(), Some(&overlapped));
+        let mut transferred = 0u32;
+        let _ = GetOverlappedResult(read_handle.raw_handle(), &overlapped, &mut transferred, true);
+    };
+    let mut capability = None;
+    if write_ok {
+        let signaled = if !pending && read_result.is_ok() {
+            true
+        } else {
+            unsafe { WaitForSingleObject(event, 250) == WAIT_OBJECT_0 }
+        };
+        if signaled {
+            let mut transferred = 0u32;
+            let got = unsafe {
+                GetOverlappedResult(
+                    read_handle.raw_handle(),
+                    &overlapped,
+                    &mut transferred,
+                    false,
+                )
+            };
+            if got.is_ok() {
+                let count = transferred as usize;
+                if count >= 3
+                    && count <= buffer.len()
+                    && is_plausible_capability_report(&buffer[..count])
+                {
+                    capability = Some(buffer[..count].to_vec());
+                }
+            }
+        } else if pending {
+            cancel_read();
+        }
+    } else if pending {
+        cancel_read();
+    }
+    (write_ok, capability)
+}
+
+#[cfg(not(windows))]
+fn probe_vendor_collection(_device: &HidDeviceInfo) -> (bool, Option<Vec<u8>>) {
+    (false, None)
+}
+
+/// Picks a touchpad among vendor collections. A device that answers the
+/// capability query wins; otherwise the first vendor collection that accepted
+/// the query write is used (firmware without a capability reply, such as the
+/// 2026 generation).
+fn discover_by_probe(
+    collections: &[HidDeviceInfo],
+) -> (Option<HidDeviceInfo>, Option<Vec<u8>>) {
+    let mut write_only = None;
+    for device in collections {
+        let (wrote, report) = probe_vendor_collection(device);
+        if wrote {
+            if let Some(report) = report {
+                return (Some(device.clone()), Some(report));
+            }
+            if write_only.is_none() {
+                write_only = Some(device.clone());
+            }
+        }
+    }
+    (write_only, None)
+}
+
 struct LinkState {
     cached_device: Option<HidDeviceInfo>,
     cache_valid: bool,
@@ -633,7 +739,7 @@ impl TouchpadVendorLink {
         }
     }
 
-    /// Reads `HKLM\SOFTWARE\HONOR\HWID` and parses GoodixForcePad entries.
+    /// Reads `HKLM\SOFTWARE\HONOR\HWID` and parses touchpad-marker entries.
     pub fn read_registry_force_pad_devices() -> Vec<(u16, u16)> {
         #[cfg(windows)]
         {
@@ -649,25 +755,23 @@ impl TouchpadVendorLink {
         }
     }
 
-    /// Registry devices merged with the fallback whitelist, cached for the run.
+    /// VID/PID pairs advertised by the machine's HWID registry key, cached for the run.
     pub fn candidate_devices(&self) -> Vec<(u16, u16)> {
         let mut state = match self.state.lock() {
             Ok(guard) => guard,
-            Err(_) => return SUPPORTED_TOUCHPAD_DEVICES.to_vec(),
+            Err(_) => return Vec::new(),
         };
         if let Some(cached) = &state.candidates {
             return cached.clone();
         }
         let registry_devices = Self::read_registry_force_pad_devices();
         state.registry_devices = Some(registry_devices.clone());
-        let merged = merge_touchpad_candidates(&registry_devices, &SUPPORTED_TOUCHPAD_DEVICES);
-        state.candidates = Some(merged.clone());
-        merged
+        state.candidates = Some(registry_devices.clone());
+        registry_devices
     }
 
     /// Sanitized discovery summary for self-test reports.
     pub fn describe_discovery(&self) -> String {
-        let candidates = self.candidate_devices();
         let registry_devices = self.registry_devices();
         let matched = self.find_device();
         let source = match &matched {
@@ -676,7 +780,7 @@ impl TouchpadVendorLink {
                 if registry_devices.contains(&(device.vendor_id, device.product_id)) {
                     "HWID"
                 } else {
-                    "whitelist"
+                    "hid-probe"
                 }
             }
         };
@@ -691,14 +795,13 @@ impl TouchpadVendorLink {
         };
         let caps_text = self.describe_capabilities();
         match matched {
-            Some(_) => format!(
-                "source={source}, hwid=[{hwid_text}], candidates={}, caps=[{caps_text}]",
-                candidates.len()
+            Some(device) => format!(
+                "source={source}, hwid=[{hwid_text}], device={:04X}:{:04X}, report={}, caps=[{caps_text}]",
+                device.vendor_id,
+                device.product_id,
+                device.output_report_length,
             ),
-            None => format!(
-                "source=none, hwid=[{hwid_text}], candidates={}",
-                candidates.len()
-            ),
+            None => format!("source=none, hwid=[{hwid_text}]"),
         }
     }
 
@@ -725,15 +828,27 @@ impl TouchpadVendorLink {
             }
         }
 
-        let candidates = self.candidate_devices();
+        let registry = self.candidate_devices();
         let enumerated = enumerate_hid_devices();
-        let found = match enumerated {
-            Ok(devices) => devices.into_iter().find(|device| {
-                candidates.contains(&(device.vendor_id, device.product_id))
-                    && device.usage_page == TOUCHPAD_VENDOR_USAGE_PAGE
-                    && device.usage == TOUCHPAD_VENDOR_USAGE
-                    && device.output_report_length >= 3
-            }),
+        let (found, probed_report) = match enumerated {
+            Ok(devices) => {
+                let mut collections: Vec<HidDeviceInfo> = devices
+                    .into_iter()
+                    .filter(is_touchpad_vendor_collection)
+                    .collect();
+                // Registry-declared devices come first and need no probe.
+                collections.sort_by_key(|device| {
+                    !registry.contains(&(device.vendor_id, device.product_id))
+                });
+                let registry_device = collections.iter().find(|device| {
+                    registry.contains(&(device.vendor_id, device.product_id))
+                }).cloned();
+                if let Some(device) = registry_device {
+                    (Some(device), None)
+                } else {
+                    discover_by_probe(&collections)
+                }
+            }
             Err(_) => {
                 if let Ok(mut state) = self.state.lock() {
                     state.next_enumeration = Some(Instant::now() + TOUCHPAD_ENUMERATION_RETRY_DELAY);
@@ -744,6 +859,11 @@ impl TouchpadVendorLink {
 
         let mut state = self.state.lock().ok()?;
         if let Some(device) = found {
+            if let Some(report) = probed_report {
+                if is_plausible_capability_report(&report) {
+                    state.capability_report = Some(report);
+                }
+            }
             state.cached_device = Some(device.clone());
             state.cache_valid = true;
             state.next_enumeration = None;
@@ -1222,20 +1342,12 @@ impl TouchpadMonitor {
         self.runtime.is_some()
     }
 
-    /// Starts one reader per compatible vendor collection.
+    /// Starts the reader for the detected touchpad vendor collection.
     pub fn start(&mut self) -> Result<bool, InputError> {
         if self.runtime.is_some() {
             return Ok(!self.handles.is_empty());
         }
-        let allowed = self.link.candidate_devices();
-        let devices = enumerate_hid_devices()?;
-        let candidates: Vec<HidDeviceInfo> = devices
-            .into_iter()
-            .filter(|device| {
-                allowed.contains(&(device.vendor_id, device.product_id))
-                    && device.usage_page >= 0xFF00
-            })
-            .collect();
+        let candidates: Vec<HidDeviceInfo> = self.link.find_device().into_iter().collect();
         self.remember_device_ids(candidates.iter().map(|device| device.path.as_str()));
         if candidates.is_empty() {
             return Ok(false);
@@ -1307,14 +1419,6 @@ impl TouchpadMonitor {
     /// Cold-plugged I2C touchpads have no VID/PID in the path; their learned
     /// hardware-ID prefix is matched instead.
     pub fn is_supported_device_path(&self, device_path: &str) -> bool {
-        let allowed = self.link.candidate_devices();
-        let lower_path = device_path.to_ascii_lowercase();
-        if allowed.iter().any(|(vendor, product)| {
-            lower_path.contains(&format!("vid_{vendor:04x}"))
-                && lower_path.contains(&format!("pid_{product:04x}"))
-        }) {
-            return true;
-        }
         let Some(prefix) = extract_device_id_prefix(device_path) else {
             return false;
         };
@@ -1327,28 +1431,16 @@ impl TouchpadMonitor {
                 return true;
             }
         }
-        match enumerate_hid_devices() {
-            Ok(devices) => {
-                let candidate_paths: Vec<String> = devices
-                    .into_iter()
-                    .filter(|device| {
-                        allowed.contains(&(device.vendor_id, device.product_id))
-                            && device.usage_page >= 0xFF00
-                    })
-                    .map(|device| device.path)
-                    .collect();
-                if candidate_paths.is_empty() {
-                    return false;
-                }
-                self.remember_device_ids(candidate_paths.iter().map(String::as_str));
-                candidate_paths.iter().any(|path| {
-                    extract_device_id_prefix(path)
-                        .map(|learned| learned.eq_ignore_ascii_case(&prefix))
-                        .unwrap_or(false)
-                })
-            }
-            Err(_) => false,
+        let Some(device) = self.link.find_device() else {
+            return false;
+        };
+        let matches = extract_device_id_prefix(&device.path)
+            .map(|learned| learned.eq_ignore_ascii_case(&prefix))
+            .unwrap_or(false);
+        if matches {
+            self.remember_device_ids(std::iter::once(device.path.as_str()));
         }
+        matches
     }
 }
 
@@ -3311,22 +3403,40 @@ mod tests {
     }
 
     #[test]
-    fn candidate_merging_dedupes_and_preserves_order() {
-        let merged = merge_touchpad_candidates(
-            &[(0x1111, 0x2222), (0x27C6, 0x0F9A)],
-            &SUPPORTED_TOUCHPAD_DEVICES,
-        );
+    fn hardware_id_parsing_uses_markers_and_generic_probe() {
+        let entries = vec![
+            (
+                "Device1GoodixForcePad".to_string(),
+                "HID\\VID_27C6&PID_0F9A; HID\\VID_35CC&PID_0104".to_string(),
+            ),
+            (
+                "TouchpadNewGen".to_string(),
+                "VID_347D&PID_7853, VID_0000&PID_1234".to_string(),
+            ),
+            (
+                "OtherDevice".to_string(),
+                "PCI\\VEN_8086&DEV_7F70".to_string(),
+            ),
+        ];
+        let parsed = parse_touchpad_hardware_ids(&entries);
         assert_eq!(
-            merged,
-            vec![
-                (0x1111, 0x2222),
-                (0x27C6, 0x0F9A),
-                (0x35CC, 0x0104),
-                (0x347D, 0x7853),
-            ]
+            parsed,
+            vec![(0x27C6, 0x0F9A), (0x35CC, 0x0104), (0x347D, 0x7853)]
         );
-        let fallback_only = merge_touchpad_candidates(&[], &SUPPORTED_TOUCHPAD_DEVICES);
-        assert_eq!(fallback_only, SUPPORTED_TOUCHPAD_DEVICES.to_vec());
+
+        let device = |usage_page, usage, output_report_length| HidDeviceInfo {
+            path: String::new(),
+            vendor_id: 0,
+            product_id: 0,
+            usage_page,
+            usage,
+            input_report_length: 64,
+            output_report_length,
+        };
+        assert!(is_touchpad_vendor_collection(&device(0xFF00, 0x0001, 9)));
+        assert!(is_touchpad_vendor_collection(&device(0xFF00, 0x0001, 33)));
+        assert!(!is_touchpad_vendor_collection(&device(0xFF00, 0x0001, 2)));
+        assert!(!is_touchpad_vendor_collection(&device(0x0001, 0x0002, 64)));
     }
 
     #[test]

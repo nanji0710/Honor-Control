@@ -6,7 +6,7 @@
 //! tests; Win32 and COM calls are isolated in the `platform` helper
 //! functions below them.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
@@ -781,9 +781,6 @@ impl BrightnessController {
 // Refresh rate
 // ===========================================================================
 
-pub const DEFAULT_BATTERY_REFRESH_RATE: u32 = 60;
-pub const DEFAULT_AC_REFRESH_RATE: u32 = 120;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplayMode {
     pub device_name: String,
@@ -848,18 +845,13 @@ pub fn resolve_refresh_rate(
     if !allow_multi_display && !single_display {
         return None;
     }
+    if available.is_empty() {
+        return None;
+    }
     let target = if on_battery {
-        stored_battery_rate.unwrap_or_else(|| {
-            nearest_refresh_rate(available, DEFAULT_BATTERY_REFRESH_RATE)
-                .unwrap_or(DEFAULT_BATTERY_REFRESH_RATE)
-        })
+        stored_battery_rate.unwrap_or_else(|| available.first().copied().unwrap_or(0))
     } else {
-        stored_ac_rate.unwrap_or_else(|| {
-            available
-                .last()
-                .copied()
-                .unwrap_or(DEFAULT_AC_REFRESH_RATE)
-        })
+        stored_ac_rate.unwrap_or_else(|| available.last().copied().unwrap_or(0))
     };
     if target == 0 {
         return None;
@@ -985,8 +977,47 @@ pub fn resolve_policy_target(
 
 pub type Matrix3 = [[f64; 3]; 3];
 
-pub const COLOR_DIRECTORY: &str = r"C:\Windows\System32\spool\drivers\color";
 pub const NATIVE_PROFILE: &str = "HonorNative.icc";
+
+/// Windows colour directory from `GetColorDirectoryW` (usually
+/// `%SystemRoot%\System32\spool\drivers\color`), resolved at runtime so a
+/// relocated Windows installation still finds ICC profiles.
+pub fn color_directory_path() -> &'static str {
+    static DIRECTORY: OnceLock<String> = OnceLock::new();
+    DIRECTORY
+        .get_or_init(|| {
+            #[cfg(windows)]
+            {
+                use windows::core::PWSTR;
+                use windows::Win32::UI::ColorSystem::GetColorDirectoryW;
+                let mut size = 0u32;
+                unsafe {
+                    let _ = GetColorDirectoryW(windows::core::PCWSTR::null(), None, &mut size);
+                }
+                if size > 0 {
+                    let mut buffer = vec![0u16; size as usize + 1];
+                    if unsafe {
+                        GetColorDirectoryW(
+                            windows::core::PCWSTR::null(),
+                            Some(PWSTR(buffer.as_mut_ptr())),
+                            &mut size,
+                        )
+                    }
+                    .as_bool()
+                    {
+                        let len = buffer.iter().position(|&unit| unit == 0).unwrap_or(buffer.len());
+                        let path = String::from_utf16_lossy(&buffer[..len]);
+                        if !path.trim().is_empty() {
+                            return path;
+                        }
+                    }
+                }
+            }
+            let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+            format!(r"{system_root}\System32\spool\drivers\color")
+        })
+        .as_str()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IccHeader {
@@ -1166,11 +1197,7 @@ pub fn read_primaries_from_bytes(bytes: &[u8]) -> Option<Matrix3> {
 }
 
 pub fn native_profile_path() -> std::path::PathBuf {
-    std::path::Path::new(COLOR_DIRECTORY).join(NATIVE_PROFILE)
-}
-
-pub fn color_directory_path() -> &'static str {
-    COLOR_DIRECTORY
+    std::path::Path::new(color_directory_path()).join(NATIVE_PROFILE)
 }
 
 struct PrimariesCache {
@@ -1241,7 +1268,7 @@ pub fn invalidate_color_profile_cache() {
 }
 
 pub fn is_profile_installed(profile_name: &str) -> bool {
-    std::path::Path::new(COLOR_DIRECTORY)
+    std::path::Path::new(color_directory_path())
         .join(profile_name)
         .is_file()
 }
@@ -1369,7 +1396,7 @@ fn read_text_auto_encoding(path: &std::path::Path) -> Option<String> {
 }
 
 pub fn load_factory_calibration(mode: i32) -> Option<Vec<f64>> {
-    let directory = std::path::Path::new(COLOR_DIRECTORY);
+    let directory = std::path::Path::new(color_directory_path());
     if !directory.is_dir() {
         return None;
     }
@@ -2663,10 +2690,18 @@ mod tests {
             resolve_refresh_rate(&rates, true, false, false, true, None, None, false, false),
             None
         );
-        // Battery default nearest 60.
+        // Battery default uses the lowest supported rate.
         assert_eq!(
             resolve_refresh_rate(&rates, true, true, false, true, None, None, false, false),
-            Some(60)
+            Some(48)
+        );
+        assert_eq!(
+            resolve_refresh_rate(&[], true, true, false, true, None, None, false, false),
+            None
+        );
+        assert_eq!(
+            resolve_refresh_rate(&[], true, true, false, false, None, None, false, false),
+            None
         );
         // AC default highest supported rate.
         assert_eq!(
@@ -2699,7 +2734,7 @@ mod tests {
         // allow_multi_display permits switching with a secondary screen.
         assert_eq!(
             resolve_refresh_rate(&rates, true, false, true, true, None, None, false, false),
-            Some(60)
+            Some(48)
         );
     }
 

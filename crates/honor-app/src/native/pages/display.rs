@@ -121,6 +121,7 @@ fn refresh_card(b: &mut Builder<'_>, state: &Value) {
     let ac_rate = si64(state, &["display", "acRate"]);
     let skip_fullscreen = sbool(state, &["display", "skipFullscreen"]);
     let charging = sbool(state, &["device", "batteryCharging"]);
+    let refresh_rate_auto = caps(state, "refreshRateAuto");
 
     b.card(|c| {
         let title = c.t("display.refresh.title");
@@ -202,6 +203,7 @@ fn refresh_card(b: &mut Builder<'_>, state: &Value) {
             .collect();
         c.segmented(&rate_options, true);
 
+        if refresh_rate_auto {
         let auto_title = c.t("display.refresh.auto");
         let auto_desc = c.t("display.refresh.autoDesc");
         c.row_switch(
@@ -286,6 +288,7 @@ fn refresh_card(b: &mut Builder<'_>, state: &Value) {
                     "refresh",
                 )),
             );
+        }
         }
 
         let note = c.t("display.refresh.note");

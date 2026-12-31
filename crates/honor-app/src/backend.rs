@@ -52,139 +52,417 @@ impl Backend {
     }
 }
 
+static HN_PROBE_CACHE: OnceLock<Mutex<Option<HnProbe>>> = OnceLock::new();
+static BIOS_PROBE_CACHE: OnceLock<Mutex<Option<honor_platform::sensors::BiosProbe>>> =
+    OnceLock::new();
+
 pub fn capabilities_json() -> Value {
-    static BASE: OnceLock<Value> = OnceLock::new();
-    let mut caps = BASE.get_or_init(compute_capabilities).clone();
+    let hnsdk = hnsdk_probe();
+    let bios = bios_probe();
+    let bios_available = bios.interface != Some(false);
+    let performance_modes = current_performance_modes();
+    let charge_limit = bios.battery_thresholds.unwrap_or(bios_available);
+    let battery_power = crate::system::read_power_status();
+    let battery_present = battery_power.battery_percent.is_some();
+    let backlight = bios.backlight_mode.unwrap_or(bios_available);
+    let backlight_timeout = bios.backlight_timeout.unwrap_or(backlight);
+    let fn_lock = bios.fn_lock.unwrap_or(bios_available);
+    let lid_open_power_on = bios.lid_open_power_on.unwrap_or(bios_available);
+    let gpu_mode = gpu::is_gpu_mode_supported();
+    let wmi_events = crate::events::wmi_events_available();
+    let display_caps = display_capabilities();
+    let color_modes = display_caps.color_modes;
+    let screen_modes = display_caps.screen_modes;
+    let eye_care = display_caps.eye_care;
+    let natural_light = display_caps.natural_light;
     let speaker = honor_audio::speakers::is_available();
     let microphone = honor_audio::microphone::is_available();
     let call_noise = !matches!(
         honor_audio::call_noise::active_backend(),
         honor_audio::CallNoiseReductionBackendKind::None
     );
-    caps["speaker"] = Value::Bool(speaker);
-    caps["microphone"] = Value::Bool(microphone);
-    caps["callNoise"] = Value::Bool(call_noise);
-    let (touchpad, force_pad, _) = crate::devices::touchpad_capabilities();
-    caps["touchpad"] = Value::Bool(touchpad);
-    caps["forcePad"] = Value::Bool(force_pad);
-    caps["touchscreen"] = Value::Bool(crate::devices::touchscreen_supported());
+    let (touchpad, force_pad, gestures) = crate::devices::touchpad_capabilities();
     let (honor_services, qianxin) = crate::services::capabilities();
-    caps["honorServices"] = Value::Bool(honor_services);
-    caps["qianxin"] = Value::Bool(qianxin);
-    caps
-}
-
-#[derive(Debug, Clone, Default)]
-struct HnProbe {
-    fan_level: bool,
-    cpu_limits: bool,
-    gpu_overclock: bool,
-    is_5070ti: bool,
-    resolved_path: Option<String>,
-}
-
-fn hnsdk_probe() -> HnProbe {
-    static PROBE: OnceLock<HnProbe> = OnceLock::new();
-    PROBE
-        .get_or_init(|| {
-            let cache_path = log::data_dir().join("hnsdk-probe.json");
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let parse_probe = |value: &Value| -> Option<HnProbe> {
-                if value.get("version").and_then(Value::as_u64).unwrap_or(0) != 1 {
-                    return None;
-                }
-                Some(HnProbe {
-                    fan_level: value.get("fanLevel").and_then(Value::as_bool).unwrap_or(false),
-                    cpu_limits: value.get("cpuLimits").and_then(Value::as_bool).unwrap_or(false),
-                    gpu_overclock: value.get("gpuOverclock").and_then(Value::as_bool).unwrap_or(false),
-                    is_5070ti: value.get("is5070Ti").and_then(Value::as_bool).unwrap_or(false),
-                    resolved_path: value.get("resolvedPath").and_then(Value::as_str).map(str::to_string),
-                })
-            };
-            if let Ok(text) = std::fs::read_to_string(&cache_path) {
-                if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                    let checked = value.get("checkedAt").and_then(Value::as_u64).unwrap_or(0);
-                    if now.saturating_sub(checked) < 7 * 24 * 3600 {
-                        if let Some(probe) = parse_probe(&value) {
-                            return probe;
-                        }
-                    }
-                }
-            }
-            let exe = match std::env::current_exe() {
-                Ok(path) => path,
-                Err(_) => return HnProbe::default(),
-            };
-            let output = match std::process::Command::new(exe).arg("--probe-hnsdk").output() {
-                Ok(output) if output.status.success() => output,
-                _ => return HnProbe::default(),
-            };
-            let text = String::from_utf8_lossy(&output.stdout);
-            let Ok(mut value) = serde_json::from_str::<Value>(text.trim()) else {
-                return HnProbe::default();
-            };
-            value["version"] = json!(1);
-            value["checkedAt"] = json!(now);
-            let probe = parse_probe(&value).unwrap_or_default();
-            let _ = std::fs::create_dir_all(log::data_dir());
-            let _ = std::fs::write(&cache_path, value.to_string());
-            probe
-        })
-        .clone()
-}
-
-fn compute_capabilities() -> Value {
-    let probe = hnsdk_probe();
-    let fan_level = probe.fan_level;
-    let cpu_limits = probe.cpu_limits;
-    let gpu_overclock = probe.gpu_overclock;
-    let gpu_mode = gpu::is_gpu_mode_supported();
-    let wmi_events = crate::events::wmi_events_available();
-    let color_pipeline = color::is_color_pipeline_supported();
-    let color_modes = color_pipeline && color::is_color_space_available();
-    let screen_modes = color::is_screen_mode_supported();
-    let eye_care = eyecare::is_eye_care_supported();
-    let natural_light = eyecare::is_natural_light_supported();
+    let fan_level = hnsdk.fan_level;
+    let fan_level_max = if fan_level { hnsdk.fan_level_max } else { 0 };
+    // HONOR's newer Hunter firmware rejects the legacy 0x0C07 noise command;
+    // only offer it on platforms the SDK does not identify as Hunter/custom.
+    let hunter_platform = hnsdk.available
+        && (hnsdk.hunter_mode
+            || hnsdk.basic_tuning
+            || honor_platform::gpu::supports_basic_tuning(hnsdk.support_mode));
+    let fan_noise = !fan_level && !hunter_platform;
+    let tuning_profile_present = tuning_profile().is_some();
+    let gpu_overclock_enabled =
+        hnsdk.gpu_overclock && gpu_overclock_xml_enabled().unwrap_or(false);
     json!({
-        "chargeLimit": true,
-        "oneTimeCharge": true,
-        "batteryReport": true,
-        "lidOpenPowerOn": true,
-        "performanceModes": true,
+        "chargeLimit": charge_limit && battery_present,
+        "oneTimeCharge": charge_limit && battery_present,
+        "batteryReport": battery_present,
+        "lidOpenPowerOn": lid_open_power_on,
+        "performanceModes": !performance_modes.is_empty(),
+        "performanceModeList": performance_modes,
         "gpuMode": gpu_mode,
-        "fanNoise": !fan_level,
+        "fanNoise": fan_noise,
         "fanLevel": fan_level,
-        "cpuLimits": cpu_limits,
-        "gpuOverclock": gpu_overclock,
+        "fanLevelMax": fan_level_max,
+        "cpuLimits": hnsdk.cpu_limits && tuning_profile_present,
+        "gpuOverclock": gpu_overclock_enabled,
         "windowsPowerMode": true,
-        "powerAlerts": true,
-        "backlight": true,
-        "backlightSchedule": true,
-        "fnLock": true,
+        "powerAlerts": battery_present,
+        "backlight": backlight,
+        "backlightTimeout": backlight_timeout,
+        "backlightSchedule": backlight,
+        "fnLock": fn_lock,
         "hotkeys": wmi_events,
         "winKeyLock": true,
-        "touchpad": false,
-        "forcePad": false,
-        "touchscreen": false,
-        "refreshRate": true,
+        "touchpad": touchpad,
+        "forcePad": force_pad,
+        "gestureBrightness": touchpad && gestures[0],
+        "gestureVolume": touchpad && gestures[1],
+        "gestureControlCenter": touchpad && gestures[2],
+        "gestureWindowCorners": touchpad && gestures[3],
+        "touchscreen": crate::devices::touchscreen_supported(),
+        "refreshRate": display_caps.refresh_rate,
+        "refreshRateAuto": display_caps.refresh_rate_auto,
         "keepAwake": true,
-        "externalBrightness": true,
+        "externalBrightness": display_caps.external_brightness,
         "colorModes": color_modes,
         "eyeCare": eye_care,
         "naturalLight": natural_light,
         "eyeCareSchedule": eye_care,
         "screenModes": screen_modes,
-        "speaker": false,
-        "microphone": false,
-        "callNoise": false,
-        "honorServices": true,
-        "qianxin": true,
+        "speaker": speaker,
+        "microphone": microphone,
+        "callNoise": call_noise,
+        "honorServices": honor_services,
+        "qianxin": qianxin,
         "hardwareHotkeys": wmi_events,
         "drivers": true,
     })
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DisplayCapabilities {
+    refresh_rate: bool,
+    refresh_rate_auto: bool,
+    external_brightness: bool,
+    color_modes: bool,
+    screen_modes: bool,
+    eye_care: bool,
+    natural_light: bool,
+}
+
+fn display_capabilities() -> DisplayCapabilities {
+    static CACHE: OnceLock<Mutex<Option<(DisplayCapabilities, Instant)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((value, at)) = *guard {
+            if at.elapsed() < Duration::from_secs(10) {
+                return value;
+            }
+        }
+    }
+    let rates = honor_devices::display::query_internal_mode()
+        .map(|mode| {
+            honor_devices::display::normalize_refresh_rates(
+                &honor_devices::display::available_refresh_rates(&mode),
+            )
+        })
+        .unwrap_or_default();
+    let external_brightness = honor_devices::display::probe_external_monitors()
+        .iter()
+        .any(|monitor| monitor.supports_brightness);
+    let color_pipeline = color::is_color_pipeline_supported();
+    let value = DisplayCapabilities {
+        refresh_rate: !rates.is_empty(),
+        refresh_rate_auto: rates.len() > 1,
+        external_brightness,
+        color_modes: color_pipeline && color::is_color_space_available(),
+        screen_modes: color::is_screen_mode_supported(),
+        eye_care: eyecare::is_eye_care_supported(),
+        natural_light: eyecare::is_natural_light_supported(),
+    };
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((value, Instant::now()));
+    }
+    value
+}
+
+#[derive(Debug, Clone, Default)]
+struct HnProbe {
+    available: bool,
+    fan_level: bool,
+    fan_level_max: u32,
+    system_fan: bool,
+    high_performance_mode: bool,
+    hunter_mode: bool,
+    mode_flags_available: bool,
+    basic_tuning: bool,
+    cpu_limits: bool,
+    gpu_overclock: bool,
+    support_mode: i32,
+    gpu_name: Option<String>,
+    resolved_path: Option<String>,
+}
+
+fn current_performance_modes() -> Vec<&'static str> {
+    let hnsdk = hnsdk_probe();
+    let bios = bios_probe();
+    let bios_available = bios.interface != Some(false);
+    let perf_supported = bios.performance_mode.unwrap_or(bios_available);
+    supported_performance_modes(&hnsdk, &bios, perf_supported)
+}
+
+/// Builds the ordered performance-mode list from the BIOS read probe and the
+/// installed HNSDK. Smart is always present when the firmware answers 0E04.
+fn supported_performance_modes(
+    hnsdk: &HnProbe,
+    bios: &honor_platform::sensors::BiosProbe,
+    perf_supported: bool,
+) -> Vec<&'static str> {
+    if !perf_supported {
+        return Vec::new();
+    }
+    let mut modes = vec!["Smart"];
+    let raw = bios.performance_mode_raw;
+    if hnsdk.available && hnsdk.mode_flags_available {
+        if hnsdk.high_performance_mode {
+            modes.push("Performance");
+        }
+        if hnsdk.hunter_mode {
+            modes.push("Hunter");
+        }
+        if modes.len() == 1 {
+            if raw == Some(3) {
+                modes.push("Performance");
+                modes.push("Hunter");
+            } else if raw == Some(1) {
+                modes.push("Performance");
+            }
+        }
+    } else {
+        modes.push("Performance");
+        if raw == Some(3) {
+            modes.push("Hunter");
+        }
+    }
+    modes
+}
+
+fn parse_hnsdk_probe(value: &Value) -> Option<HnProbe> {
+    if value.get("version").and_then(Value::as_u64).unwrap_or(0) != 2 {
+        return None;
+    }
+    let resolved_path = value
+        .get("resolvedPath")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(path) = &resolved_path {
+        if let Ok(meta) = std::fs::metadata(path) {
+            let size_ok = value
+                .get("resolvedSize")
+                .and_then(Value::as_u64)
+                .map(|size| size == meta.len())
+                .unwrap_or(true);
+            if !size_ok {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    }
+    Some(HnProbe {
+        available: value.get("available").and_then(Value::as_bool).unwrap_or(false),
+        fan_level: value.get("fanLevel").and_then(Value::as_bool).unwrap_or(false),
+        fan_level_max: value
+            .get("fanLevelMax")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(u64::from(u32::MAX)) as u32,
+        system_fan: value.get("systemFan").and_then(Value::as_bool).unwrap_or(false),
+        high_performance_mode: value
+            .get("highPerformanceMode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        hunter_mode: value.get("hunterMode").and_then(Value::as_bool).unwrap_or(false),
+        mode_flags_available: value
+            .get("modeFlagsAvailable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        basic_tuning: value.get("basicTuning").and_then(Value::as_bool).unwrap_or(false),
+        cpu_limits: value.get("cpuLimits").and_then(Value::as_bool).unwrap_or(false),
+        gpu_overclock: value.get("gpuOverclock").and_then(Value::as_bool).unwrap_or(false),
+        support_mode: value
+            .get("supportMode")
+            .and_then(Value::as_i64)
+            .unwrap_or(0) as i32,
+        gpu_name: value.get("gpuName").and_then(Value::as_str).map(str::to_string),
+        resolved_path,
+    })
+}
+
+const HN_PROBE_TTL_SECONDS: u64 = 60;
+const BIOS_PROBE_TTL_SECONDS: u64 = 24 * 3600;
+
+fn unix_now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn hnsdk_probe() -> HnProbe {
+    let cache = HN_PROBE_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some(probe) = guard.as_ref() {
+            return probe.clone();
+        }
+    }
+    let cache_path = log::data_dir().join("hnsdk-probe.json");
+    let now = unix_now_seconds();
+    if let Ok(text) = std::fs::read_to_string(&cache_path) {
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            let checked = value.get("checkedAt").and_then(Value::as_u64).unwrap_or(0);
+            if now.saturating_sub(checked) < HN_PROBE_TTL_SECONDS {
+                if let Some(probe) = parse_hnsdk_probe(&value) {
+                    if let Ok(mut guard) = cache.lock() {
+                        *guard = Some(probe.clone());
+                    }
+                    return probe;
+                }
+            }
+        }
+    }
+    let probe = probe_hnsdk_process();
+    let mut value = serde_json::to_value(probe_to_json(&probe)).unwrap_or_else(|_| json!({}));
+    if let Some(map) = value.as_object_mut() {
+        map.insert("version".to_string(), json!(2));
+        map.insert("checkedAt".to_string(), json!(now));
+    }
+    let _ = std::fs::create_dir_all(log::data_dir());
+    let _ = std::fs::write(&cache_path, value.to_string());
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some(probe.clone());
+    }
+    probe
+}
+
+fn probe_to_json(probe: &HnProbe) -> Value {
+    json!({
+        "available": probe.available,
+        "fanLevel": probe.fan_level,
+        "fanLevelMax": probe.fan_level_max,
+        "systemFan": probe.system_fan,
+        "highPerformanceMode": probe.high_performance_mode,
+        "hunterMode": probe.hunter_mode,
+        "modeFlagsAvailable": probe.mode_flags_available,
+        "basicTuning": probe.basic_tuning,
+        "cpuLimits": probe.cpu_limits,
+        "gpuOverclock": probe.gpu_overclock,
+        "supportMode": probe.support_mode,
+        "gpuName": probe.gpu_name,
+        "resolvedPath": probe.resolved_path,
+    })
+}
+
+fn probe_hnsdk_process() -> HnProbe {
+    if !gpu::hnsdk_candidate_paths_default()
+        .iter()
+        .any(|path| path.is_file())
+    {
+        return HnProbe::default();
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return HnProbe::default();
+    };
+    let output = match std::process::Command::new(exe).arg("--probe-hnsdk").output() {
+        Ok(output) if output.status.success() => output,
+        _ => return HnProbe::default(),
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let Ok(value) = serde_json::from_str::<Value>(text.trim()) else {
+        return HnProbe::default();
+    };
+    parse_hnsdk_probe_unchecked(&value)
+}
+
+fn parse_hnsdk_probe_unchecked(value: &Value) -> HnProbe {
+    let mut wrapped = value.clone();
+    if wrapped.get("version").and_then(Value::as_u64).is_none() {
+        wrapped["version"] = json!(2);
+    }
+    parse_hnsdk_probe(&wrapped).unwrap_or_else(|| HnProbe {
+        available: value.get("available").and_then(Value::as_bool).unwrap_or(false),
+        gpu_name: value.get("gpuName").and_then(Value::as_str).map(str::to_string),
+        ..HnProbe::default()
+    })
+}
+
+/// Forgets cached HNSDK capabilities after hardware mode changes so the next
+/// state refresh re-queries the SDK.
+pub fn invalidate_hnsdk_probe() {
+    if let Some(cache) = HN_PROBE_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = None;
+        }
+    }
+    let _ = std::fs::remove_file(log::data_dir().join("hnsdk-probe.json"));
+}
+
+fn parse_bios_probe(value: &Value) -> Option<honor_platform::sensors::BiosProbe> {
+    if value.get("version").and_then(Value::as_u64).unwrap_or(0) != 1 {
+        return None;
+    }
+    serde_json::from_value::<honor_platform::sensors::BiosProbe>(value.clone()).ok()
+}
+
+fn bios_probe() -> honor_platform::sensors::BiosProbe {
+    let cache = BIOS_PROBE_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some(probe) = *guard {
+            return probe;
+        }
+    }
+    let cache_path = log::data_dir().join("bios-probe.json");
+    let now = unix_now_seconds();
+    if let Ok(text) = std::fs::read_to_string(&cache_path) {
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            let checked = value.get("checkedAt").and_then(Value::as_u64).unwrap_or(0);
+            if now.saturating_sub(checked) < BIOS_PROBE_TTL_SECONDS {
+                if let Some(probe) = parse_bios_probe(&value) {
+                    if let Ok(mut guard) = cache.lock() {
+                        *guard = Some(probe);
+                    }
+                    return probe;
+                }
+            }
+        }
+    }
+    let probe = probe_bios_process();
+    let mut value = serde_json::to_value(probe).unwrap_or_else(|_| json!({}));
+    if let Some(map) = value.as_object_mut() {
+        map.insert("version".to_string(), json!(1));
+        map.insert("checkedAt".to_string(), json!(now));
+    }
+    let _ = std::fs::create_dir_all(log::data_dir());
+    let _ = std::fs::write(&cache_path, value.to_string());
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some(probe);
+    }
+    probe
+}
+
+fn probe_bios_process() -> honor_platform::sensors::BiosProbe {
+    let Ok(exe) = std::env::current_exe() else {
+        return honor_platform::sensors::BiosProbe::default();
+    };
+    let output = match std::process::Command::new(exe).arg("--probe-bios").output() {
+        Ok(output) if output.status.success() => output,
+        _ => return honor_platform::sensors::BiosProbe::default(),
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    serde_json::from_str::<honor_platform::sensors::BiosProbe>(text.trim()).unwrap_or_default()
 }
 
 fn locale_from_language(language: Option<AppLanguage>) -> &'static str {
@@ -395,22 +673,32 @@ fn gpu_overclock_defaults() -> (i32, i32) {
             if let Some((core, memory)) =
                 PerformanceTuningProfile::try_read_gpu_overclock_defaults(&xml)
             {
-                let core = if core > 0 { core } else { 150 };
-                let memory = if memory > 0 { memory } else { 300 };
                 return (core.clamp(0, 200), memory.clamp(0, 400));
             }
         }
     }
-    (150, 300)
+    (0, 0)
+}
+
+/// Reads the XML overclocking switch; `None` when no HunterCamp profile exists.
+fn gpu_overclock_xml_enabled() -> Option<bool> {
+    for path in tuning_paths() {
+        if let Ok(xml) = std::fs::read_to_string(&path) {
+            if let Some(enabled) = PerformanceTuningProfile::try_read_gpu_overclock_enabled(&xml) {
+                return Some(enabled);
+            }
+        }
+    }
+    None
 }
 
 fn tuning_profile() -> Option<PerformanceTuningProfile> {
-    let is_5070ti = hnsdk_probe().is_5070ti;
+    let gpu_name = hnsdk_probe().gpu_name;
     for path in tuning_paths() {
         let Ok(xml) = std::fs::read_to_string(&path) else {
             continue;
         };
-        if let Some(profile) = PerformanceTuningProfile::try_parse(&xml, is_5070ti) {
+        if let Some(profile) = PerformanceTuningProfile::try_parse(&xml, gpu_name.as_deref()) {
             return Some(profile);
         }
     }
@@ -439,41 +727,54 @@ fn tuning_paths() -> Vec<std::path::PathBuf> {
             paths.push(directory.join("Xml").join("HunterCampCustomMode.xml"));
         }
     }
-    let program_files = shell::program_files_dir();
-    paths.push(
-        program_files
-            .join("Honor")
-            .join("HunterCamp")
-            .join("Xml")
-            .join("HunterCampCustomMode.xml"),
-    );
-    paths.push(
-        program_files
-            .join("HONOR")
-            .join("HunterCamp")
-            .join("Xml")
-            .join("HunterCampCustomMode.xml"),
-    );
+    for program_files in shell::program_files_dirs() {
+        for vendor in ["Honor", "HONOR"] {
+            let candidate = program_files
+                .join(vendor)
+                .join("HunterCamp")
+                .join("Xml")
+                .join("HunterCampCustomMode.xml");
+            if !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
+    }
     paths
 }
 
-fn cpu_limits_json() -> (Value, Value) {
+fn cpu_limits_json() -> (Value, Value, Value) {
     let profile = tuning_profile();
     let defaults = profile
         .as_ref()
         .map(|profile| profile.default_cpu_limits())
-        .unwrap_or_else(|| honor_core::tuning::CpuLimitValues::new(45, 65, 28, 95));
+        .unwrap_or(honor_core::tuning::CpuLimitValues::new(0, 0, 0, 0));
     let default_value = json!({
         "pl1": defaults.pl1,
         "pl2": defaults.pl2,
         "tau": defaults.tau,
         "tcc": defaults.tcc,
     });
+    let range_value = match profile.as_ref() {
+        Some(profile) => {
+            use honor_core::tuning::TuningParameter;
+            let range = |parameter| {
+                let range = profile.range(parameter);
+                json!({"min": range.min, "max": range.max, "step": range.step})
+            };
+            json!({
+                "pl1": range(TuningParameter::CpuSinglePl1),
+                "pl2": range(TuningParameter::CpuSinglePl2),
+                "tau": range(TuningParameter::CpuTau),
+                "tcc": range(TuningParameter::CpuTcc),
+            })
+        }
+        None => Value::Null,
+    };
     let current = store::read_string(keys::CPU_POWER_TUNING_VALUES)
         .and_then(|text| honor_platform::gpu::parse_cpu_power_values(&text))
         .map(|(pl1, pl2, tau, tcc)| json!({"pl1": pl1, "pl2": pl2, "tau": tau, "tcc": tcc}))
         .unwrap_or_else(|| default_value.clone());
-    (current, default_value)
+    (current, default_value, range_value)
 }
 
 fn gpu_mode_cached() -> (String, Option<String>) {
@@ -577,9 +878,36 @@ fn run_self_test() -> Value {
     check(
         "HONOR HNSDK",
         hnsdk.resolved_path.is_some(),
-        hnsdk
-            .resolved_path
-            .unwrap_or_else(|| "not installed".to_string()),
+        match hnsdk.resolved_path.as_deref() {
+            Some(path) => format!(
+                "{path} (fanLevels={}, highPerf={}, hunter={}, cpuLimits={}, gpuOverclock={}, basicTuning={})",
+                hnsdk.fan_level_max,
+                hnsdk.high_performance_mode,
+                hnsdk.hunter_mode,
+                hnsdk.cpu_limits,
+                hnsdk.gpu_overclock,
+                hnsdk.basic_tuning,
+            ),
+            None => "not installed".to_string(),
+        },
+    );
+    let bios = bios_probe();
+    let bios_available = bios.interface != Some(false);
+    check(
+        "BIOS WMI capabilities",
+        bios_available,
+        format!(
+            "interface={:?}, performance={:?}, batteryThresholds={:?}, backlight={:?}/{:?}, fnLock={:?}, lidPowerOn={:?}, fans={}, sensors={:?}",
+            bios.interface,
+            bios.performance_mode,
+            bios.battery_thresholds,
+            bios.backlight_mode,
+            bios.backlight_timeout,
+            bios.fn_lock,
+            bios.lid_open_power_on,
+            bios.fan_indices,
+            bios.temperature_read,
+        ),
     );
     let task = privileged::inspect_task();
     let task_ok = task.state == PrivilegedTaskState::Ready;
@@ -602,9 +930,13 @@ fn run_self_test() -> Value {
         "Touchpad vendor link",
         touchpad.supported,
         if touchpad.supported {
-            format!("forcePad={}", touchpad.force_pad)
+            format!(
+                "forcePad={}, {}",
+                touchpad.force_pad,
+                crate::devices::touchpad_link().describe_discovery()
+            )
         } else {
-            "not found".to_string()
+            format!("not found ({})", crate::devices::touchpad_link().describe_discovery())
         },
     );
     let touchscreen = crate::devices::touchscreen_supported();
@@ -725,7 +1057,7 @@ fn device_json(snapshot: &HardwareSensorSnapshot, fresh: bool, sys: &system::Sys
         .map(|value| value as i32)
         .unwrap_or(default_memory);
     let (gpu_mode, gpu_pending) = gpu_mode_cached();
-    let (cpu_limits, cpu_defaults) = cpu_limits_json();
+    let (cpu_limits, cpu_defaults, cpu_ranges) = cpu_limits_json();
 
     let hotkeys = {
         let mut map = Map::new();
@@ -797,6 +1129,7 @@ fn device_json(snapshot: &HardwareSensorSnapshot, fresh: bool, sys: &system::Sys
         "gpuModePending": gpu_pending,
         "cpuLimits": cpu_limits,
         "cpuLimitsDefault": cpu_defaults,
+        "cpuLimitRanges": cpu_ranges,
         "gpuOverclock": {
             "enabled": gpu_oc_enabled,
             "core": oc_core,
@@ -1338,8 +1671,10 @@ fn display_json() -> Value {
     let stored_ac = store::read_u32(keys::AC_REFRESH_RATE);
     let battery_rate = stored_battery
         .or_else(|| rates.first().copied())
-        .unwrap_or(60);
-    let ac_rate = stored_ac.or_else(|| rates.last().copied()).unwrap_or(120);
+        .unwrap_or(current_rate);
+    let ac_rate = stored_ac
+        .or_else(|| rates.last().copied())
+        .unwrap_or(current_rate);
     let stored_minutes = store::read_u32(keys::KEEP_AWAKE_DURATION).unwrap_or(0);
     let keep_awake_enabled = crate::keepawake::is_active();
     let keep_awake_display_minutes = if stored_minutes == 0 && !keep_awake_enabled {
@@ -1716,17 +2051,26 @@ pub fn restore_startup_settings() {
     if store::bool_default_false(keys::REFRESH_RATE_SWITCH) {
         apply_refresh_policy_if_enabled();
     }
-    if store::bool_default_false(keys::GPU_OVERCLOCK_ENABLED) {
-        let core = store::read_u32(keys::GPU_OVERCLOCK_CORE).unwrap_or(150);
-        let memory = store::read_u32(keys::GPU_OVERCLOCK_MEMORY).unwrap_or(300);
-        let value = format!("{core},{memory}");
-        std::thread::spawn(move || {
-            let _ = privileged::run_privileged_command_short(
-                "--apply-gpu-overclock",
-                &value,
-                Elevation::Never,
-            );
-        });
+    if store::bool_default_false(keys::GPU_OVERCLOCK_ENABLED)
+        && gpu_overclock_xml_enabled() == Some(true)
+    {
+        let (default_core, default_memory) = gpu_overclock_defaults();
+        let core = store::read_u32(keys::GPU_OVERCLOCK_CORE)
+            .map(|value| value as i32)
+            .unwrap_or(default_core);
+        let memory = store::read_u32(keys::GPU_OVERCLOCK_MEMORY)
+            .map(|value| value as i32)
+            .unwrap_or(default_memory);
+        if core > 0 || memory > 0 {
+            let value = format!("{core},{memory}");
+            std::thread::spawn(move || {
+                let _ = privileged::run_privileged_command_short(
+                    "--apply-gpu-overclock",
+                    &value,
+                    Elevation::Never,
+                );
+            });
+        }
     }
 }
 
@@ -1909,6 +2253,12 @@ impl Backend {
             "power.set_performance_mode" => {
                 let text = value_string(value).ok_or("Invalid performance mode.")?;
                 let mode = PerformanceMode::parse(&text).ok_or("Invalid performance mode.")?;
+                let allowed = current_performance_modes();
+                if !allowed.iter().any(|supported| supported.eq_ignore_ascii_case(mode.as_str())) {
+                    return Ok(ExecResult::failed(
+                        "This performance mode is not supported by the firmware.",
+                    ));
+                }
                 if mode != PerformanceMode::Smart {
                     let power = system::read_power_status();
                     if let Some(reason) = performance::performance_block_reason(
@@ -1936,6 +2286,11 @@ impl Backend {
                     crate::background::remember_current_before_performance();
                 }
                 let result = run_task("--apply-power-unlock", payload, false);
+                if result.0 == "applied" || result.0 == "unconfirmed" {
+                    // HNSDK mode-dependent capabilities (fan levels) can change
+                    // with the active performance mode; re-query on next state.
+                    invalidate_hnsdk_probe();
+                }
                 if result.0 == "applied" {
                     let (performance_active, hunter_active) = mode.flags();
                     store::write_bool(keys::PERFORMANCE_MODE_ACTIVE, performance_active);
@@ -2971,6 +3326,97 @@ mod tests {
             resolve_schedule_mode(Some("bogus"), false),
             EyeCareScheduleMode::Off
         );
+    }
+
+    #[test]
+    fn performance_modes_follow_bios_and_sdk_flags() {
+        let bios_absent = honor_platform::sensors::BiosProbe {
+            interface: Some(false),
+            ..Default::default()
+        };
+        assert!(supported_performance_modes(&HnProbe::default(), &bios_absent, false).is_empty());
+
+        let bios_ok = honor_platform::sensors::BiosProbe {
+            interface: Some(true),
+            performance_mode: Some(true),
+            performance_mode_raw: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(
+            supported_performance_modes(&HnProbe::default(), &bios_ok, true),
+            vec!["Smart", "Performance"]
+        );
+
+        let sdk = HnProbe {
+            available: true,
+            mode_flags_available: true,
+            high_performance_mode: true,
+            hunter_mode: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            supported_performance_modes(&sdk, &bios_ok, true),
+            vec!["Smart", "Performance", "Hunter"]
+        );
+
+        let hunter_only = HnProbe {
+            available: true,
+            mode_flags_available: true,
+            high_performance_mode: false,
+            hunter_mode: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            supported_performance_modes(&hunter_only, &bios_ok, true),
+            vec!["Smart", "Hunter"]
+        );
+
+        let legacy_bios = honor_platform::sensors::BiosProbe {
+            performance_mode_raw: Some(3),
+            ..bios_ok.clone()
+        };
+        assert_eq!(
+            supported_performance_modes(&HnProbe::default(), &legacy_bios, true),
+            vec!["Smart", "Performance", "Hunter"]
+        );
+
+        let legacy_sdk = HnProbe {
+            available: true,
+            mode_flags_available: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            supported_performance_modes(&legacy_sdk, &legacy_bios, true),
+            vec!["Smart", "Performance", "Hunter"]
+        );
+    }
+
+    #[test]
+    fn hnsdk_probe_cache_requires_current_version() {
+        let value = json!({
+            "version": 1,
+            "available": true,
+            "fanLevel": true
+        });
+        assert!(parse_hnsdk_probe(&value).is_none());
+
+        let value = json!({
+            "version": 2,
+            "available": true,
+            "fanLevel": true,
+            "fanLevelMax": 4,
+            "highPerformanceMode": true,
+            "hunterMode": false,
+            "modeFlagsAvailable": true,
+            "cpuLimits": true,
+            "gpuOverclock": false,
+            "supportMode": 0
+        });
+        let parsed = parse_hnsdk_probe(&value).expect("v2 probe");
+        assert!(parsed.fan_level);
+        assert_eq!(parsed.fan_level_max, 4);
+        assert!(parsed.high_performance_mode);
+        assert!(!parsed.hunter_mode);
     }
 
     #[test]

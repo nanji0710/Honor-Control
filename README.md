@@ -38,7 +38,7 @@
 | --- | --- | --- |
 | 电池与性能 | 充电上限四档（关闭 / 居家 40–70% / 办公 70–90% / 出行 95–100%）、临时充满一次、电池健康度/循环次数（电池 IOCTL）与 Windows 电池报告导出、开盖开机；智能 / 高能 / 狂战三档性能模式；显卡模式（集显 / 混合 / 独显直连，重启生效）；风扇噪音模式；风扇档位（HNSDK）；GPU 超频（HNSDK）；CPU 功耗与温度限制（HNSDK，暂存辅助进程）；Windows 电源模式 | 面板、命令行 |
 | 键盘与功能键 | 背光三档、熄灭时间与定时开关；F1–F12 快捷键模式（Fn 锁定）；功能键重映射（F7/F8/F10/F12/Fn+R/YOYO）；固件 `OemWMIEvent` 功能键、麦克风静音与指示灯、摄像头开关；Windows 键禁用（正常 / 仅禁单按 / 完全禁用）及 Ctrl+Win 切换快捷键 | 面板、功能键 |
-| 显示与护眼 | 动态枚举屏幕刷新率（插电/用电池自动切换、全屏跳过或手动切换）；保持亮屏（防休眠与定时关闭）；外接显示器 DDC/CI 亮度与同步；护眼模式三档色温与定时/夜间时段、类自然光亮度节律、3D LUT（IGCL / AMD LUT）色彩模式与电子书/舒视显示模式，并检测 HDR/自动色彩管理状态 | 面板 |
+| 显示与护眼 | 动态枚举屏幕刷新率（插电/用电池自动切换、全屏跳过或手动切换）；保持亮屏（防休眠与定时关闭）；外接显示器 DDC/CI 亮度与同步；护眼模式三档色温与定时/夜间时段、类自然光亮度节律、3D LUT（IGCL）色彩模式与电子书/舒视显示模式，AMD 平台护眼色温走 ADL 白点后端，并检测 HDR/自动色彩管理状态 | 面板 |
 | 触控 | 触控板手势（边缘滑动调亮度/音量、双指打开面板、角落按压最小化或关闭窗口，在 Edge、Chrome 等浏览器里只关闭当前标签页）；旧款压感触控板的按压灵敏度与振动强度；独立触摸屏开关 | 面板 |
 | 音频 | 按检测到的厂商后端提供扬声器音效（Nahimic / HONOR Histen + Awinic / 独立 Awinic / DTS:X Ultra）和麦克风拾音（Realtek / Senary / ForteMedia），支持通话降噪的机型显示通话降噪开关 | 面板 |
 | 系统状态与快捷入口 | CPU 温度/负载/功耗、风扇转速、电池温度与充放电功率、内存、GPU 显存/温度/占用/功耗（NVML 在短时辅助进程中读取，避免常驻占用）、网络速率，以及概览页快捷入口磁贴 | 面板概览页 |
@@ -46,7 +46,7 @@
 | 驱动与 BIOS | 在荣耀官方目录查询 BIOS/驱动更新，校验后下载；导入/导出第三方驱动备份 | 面板「驱动与 BIOS」页 |
 | 实用工具与设置 | 硬件兼容性自检、浅色/深色界面与 Windows 主题切换、壁纸同步、三语界面、窗口置顶、开机自启动、Windows 电源模式自动切换与低电量/低功率充电器提醒、后台更新检查、程序自更新、清理与卸载（撤销摄像头/ACPI ACL 授权与触摸屏清理） | 面板设置页、托盘菜单 |
 
-某项功能仅在机型或厂商后端支持时显示（例如无压感触控板会隐藏按压与振动，未检测到音频后端会隐藏音频卡片，无 IGCL/AMD LUT 管线时隐藏色彩模式与显示模式卡片）；**充电上限、键盘背光与性能模式**例外，它们在所有机型上都会显示，机型不支持时设置会被 BIOS 拒绝并记入日志。
+某项功能仅在运行时探测到对应当前硬件、固件命令或厂商后端时显示，能力不写死在机型或固定设备列表里：性能模式及智能/高能/狂战三态的可用组合来自 HNSDK 能力位与 BIOS 只读探测；充电上限、一键充满、键盘背光（含超时）、Fn 锁定、开盖开机与性能模式由只读 WMI 探测（`0x1103`、`0x1306`、`0x1206`、`0x0604`、`0x1E06`、`0x0E04` 等）决定；刷新率要求内部屏幕枚举到可用模式，外接亮度要求 DDC/CI 探测成功；触控板从 HID 厂商集合（`FF00:0001`）与 HWID 运行时探测并用 `0E F0` 能力查询/写入验证，不依赖固定 VID/PID 白名单；按压与振动仅旧款 9 字节压感触控板显示；音频按检测到的厂商后端显示；色彩/显示模式按 IGCL/ADL 管线与面板配置显示；HNSDK 风扇档位、CPU 限制、GPU 超频与调优配置按本机 SDK 能力与 HunterCamp XML（按运行时 GPU 名称匹配启用块）决定。若只读探测因权限或超时无法判定，按旧行为保留对应卡片，实际写入结果仍如实显示。
 
 **打开面板**　程序常驻系统托盘，左键单击托盘图标打开原生控制面板，关闭按钮会把面板窗口销毁并回到托盘（再次打开时重建）；右键菜单提供性能模式、充电上限、键盘背光与 Fn 模式、护眼与刷新率、保持亮屏、触摸屏、开机自启、检查更新、日志目录、自检、清理退出与退出等完整操作。面板是原生 Win32/GDI+ 窗口（不使用 WebView2），左侧边栏包含概览、电池与性能、键盘与触控、显示与护眼、音频、荣耀服务、设置、驱动与 BIOS 八个页面。顶部显示标题、电量状态以及最小化/最大化/关闭按钮。卡片会显示操作结果，风险操作会先弹出确认对话框。界面支持简体中文、英语和俄语，默认跟随系统语言，提供浅色与深色两套主题。
 
@@ -147,7 +147,7 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 <summary><b>为什么页面里少了某些卡片或开关？</b></summary>
 <br>
 
-说明你的机型或音频后端不支持该功能，或该功能在当前显卡/驱动上不可用，界面会自动隐藏。充电上限、键盘背光和性能模式除外，它们始终显示，不支持时操作会失败并将原因记入日志。详见[已知限制](#已知限制)。
+说明你的机型、固件命令或音频后端不支持该功能，或该功能在当前显卡/驱动上不可用，界面会自动隐藏；能力由运行时探测决定（含 BIOS 只读探测、HNSDK 能力位与 SDK 查询、HID/DDC/显示器枚举、音频后端探测和 HunterCamp XML 解析）。只读探测因权限或超时无法判定时按旧行为保留卡片，操作被拒绝时仍会失败并记录原因。详见[已知限制](#已知限制)。
 </details>
 
 <details>
@@ -203,12 +203,13 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 - **TurboX 软件侧调度**：停用或卸载电脑管家后，底层 BIOS/EC 与 Intel IPF/DTT 仍正常运行，但上层软件级场景省电策略会停止，详见[常见问题](#常见问题)。
 - **音频限制**：扬声器音效支持 Nahimic、HONOR Histen（联动 Awinic）、独立 Awinic 与 DTS:X Ultra（`DtsApo4Service` 本地 RPC），对部分正在播放的音频需重新开始播放才生效；麦克风拾音支持 Realtek、Senary（Elevoc 本地 RPC / 原生 `IPropertyStore`）与 ForteMedia（`FMAPOService` 本地 RPC）；通话降噪仅在检测到对应后端时显示，部分后端仍待更多机型验证。不支持的机型自动隐藏这些卡片。
 - **显卡模式**：仅在提供 `\\.\MNDevice` 的荣耀双显卡机型上显示；切换写入的是下次开机的目标模式，当前开机模式不变，重启后生效。该接口通过 `HnPerfPowerNexus.exe` 路径的辅助进程调用，程序会在本地数据目录暂存指向自身的链接/副本。集成显卡/混合模式下部分显示与护眼功能可能不可用。
-- **风扇噪音模式**：固件命令没有可用的回读方式，因此只保存本程序中的选择；部分机型可能拒绝该命令。已在 HNSDK 报告支持智能风扇档位的机型上隐藏环境噪音模式，统一使用风扇档位（新版固件会拒绝 `0x0C07`）。
-- **风扇档位**：通过荣耀 HNSDK 的智能风扇档位（`HNSDK_AdjustSmartFan`）调节，档位数与默认档位来自本机 SDK 和 HunterCamp 配置；只在 SDK 报告支持档位时显示，选择保存在本程序设置中。
-- **GPU 超频**：只在检测到已安装的荣耀 HunterCamp 自带 `HNSDK.dll` 时显示；核心 0–200 MHz、显存 0–400 MHz 可调，默认值读取本机 `HunterCampCustomMode.xml`（通常为 +150 / +300 MHz），通过特权任务以管理员权限写入，重启或驱动重置后自动重新应用；不支持或未安装时自动隐藏。
-- **CPU 功耗限制**：通过荣耀 HNSDK 调节 CPU 长时/短时功耗（PL1/PL2）、PL2 持续时间（Tau）与温度墙（TCC），范围和默认值读取本机 `HunterCampCustomMode.xml`。HNSDK 需要可执行文件同目录下的 `OS2SOCService.dll`，程序会在本地数据目录暂存辅助进程和系统已安装的该 DLL 并在此执行写入，不打包第三方文件；仅在检测到相关 HNSDK 导出与已安装的 DLL 时显示。写入结果以 SDK 返回值为准，实际功耗仍受固件温控与供电策略约束。
+- **风扇噪音模式**：固件命令没有可用的回读方式，因此只保存本程序中的选择；部分机型可能拒绝该命令。HNSDK 报告支持智能风扇档位或识别为 Hunter/自定义平台的机型会隐藏环境噪音模式（新版固件会拒绝 `0x0C07`），其余机型在写入被拒绝时如实显示失败。
+- **风扇档位**：通过荣耀 HNSDK 的智能风扇档位（`HNSDK_AdjustSmartFan`）调节，档位数量、最大值与默认档位来自本机 SDK 和 HunterCamp 配置；只在 SDK 当前报告支持档位时显示，界面档位选项由探测到的最大值生成，不再固定为 0–4。部分机型只在狂战（HUNTER）模式下才由 SDK 报告风扇档位，切换性能模式后能力会自动重新探测。
+- **GPU 超频**：要求检测到已安装的荣耀 HunterCamp 自带 `HNSDK.dll`，且本机 `HunterCampCustomMode.xml` 的 `GPUAdvanced` 同时启用 `IsEnable` 与 `Overclocking`；核心 0–200 MHz、显存 0–400 MHz 可调，默认值读取 XML（如 +150 / +300 MHz），通过特权任务以管理员权限写入，重启或驱动重置后自动重新应用；不支持、未安装或配置未启用时自动隐藏。
+- **CPU 功耗限制**：通过荣耀 HNSDK 调节 CPU 长时/短时功耗（PL1/PL2）、PL2 持续时间（Tau）与温度墙（TCC）。范围和默认值读取本机 `HunterCampCustomMode.xml`，按运行时 GPU 名称匹配 `IsEnable` 的 `CPUBase`/`GPUBase` 块（不再写死 5070Ti/非 5070Ti 两选一）；HNSDK 需要可执行文件同目录下的 `OS2SOCService.dll`，程序会在本地数据目录暂存辅助进程和系统已安装的该 DLL 并在此执行写入，不打包第三方文件；缺少 HNSDK 导出、安装的 DLL 或可解析配置时隐藏并拒绝写入。写入结果以 SDK 返回值为准，实际功耗仍受固件温控与供电策略约束。
 - **功耗调节（显卡部分）**：`HunterCamp` 自定义模式中的显卡动态功耗、TGP、GPU 温度墙与 CPU 总功耗目标通过 WMI 命令 `0x1703` 写入；WIN H7 / NWB2-G 的 BIOS 对该命令返回错误码 238，因此本机只显示 CPU 限制。SDK 支持自定义模式的机型可通过 `--set-performance-tuning` 使用完整的 `HNSDK_SetBasicOptimizeItems` 十项调节。
-- **触控板**：2026 款新触控板（`VID_347D`，例如 WIN H7 的 `BLTP785`）可识别并显示手势设置，按压灵敏度与振动强度不适用；旧款 Goodix 压感触控板继续支持全部选项。
+- **触控板**：不再使用固定 VID/PID 白名单；程序从 `HKLM\SOFTWARE\HONOR\HWID` 的触控板条目和 HID 厂商集合（usage page `FF00`、usage `0001`、带输出报告）运行时发现设备，并用 `0E F0` 能力查询或写入验证。2026 款 33 字节新触控板显示手势设置，按压灵敏度与振动强度不适用；旧款 9 字节压感触控板支持全部选项。
+- **性能模式与充电上限**：性能模式可用组合由 HNSDK 的 `HNSDK_IsHighPerformanceModAble`/`HNSDK_IsHunterModAble` 与 BIOS `0x0E04` 读回共同决定，只有固件支持的模式才会出现在面板与托盘菜单；充电上限与一键充满由 `0x1103` 只读探测决定，键盘背光、背光超时、Fn 锁定和开盖开机分别由 `0x1306`、`0x1206`、`0x0604`、`0x1E06` 读回决定。没有电池或没有荣耀 BIOS 接口时相应卡片自动隐藏。
 - **Windows 键禁用边界**：低级键盘钩子运行在普通权限的托盘进程中（无内核驱动、无常驻提权服务），因此前台为任务管理器等管理员窗口时不拦截；另外固件层面 `Fn + Win` 不发独立事件，故内置切换键采用 `Ctrl + Win`。
 
 ## 进阶
@@ -266,7 +267,9 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 
 以下参数供程序内部使用。
 
-`--set-honor-services`, `--set-honor-security-sdk`, `--set-audio-profile`, `--set-microphone-scene`, `--apply-*`, `--read-sensors`, `--write-battery-report`, `--enable-diagnostic-policy`, `--remove-privileged-task`, `--run-pending-hardware-command`, `--gpu-mode-helper`, `--cpu-power-limits-helper`, `--restart-after`
+`--set-honor-services`, `--set-honor-security-sdk`, `--set-audio-profile`, `--set-microphone-scene`, `--apply-*`, `--read-sensors`, `--write-battery-report`, `--enable-diagnostic-policy`, `--remove-privileged-task`, `--run-pending-hardware-command`, `--gpu-mode-helper`, `--cpu-power-limits-helper`, `--probe-hnsdk`, `--probe-bios`, `--probe-touchpad`, `--probe-capabilities`, `--read-gpu-sensors`, `--restart-after`
+
+只读探测辅助参数（`--probe-hnsdk`、`--probe-bios`、`--probe-touchpad`、`--probe-capabilities`、`--read-gpu-sensors`）由短时子进程执行并把 JSON 写到标准输出，用于自动检测能力且在正常使用中不常驻、不加载到主界面进程；可在故障排查时手动运行。
 
 </details>
 

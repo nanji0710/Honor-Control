@@ -146,6 +146,7 @@ pub fn build(
     }
 
     let cap_backlight = caps(state, "backlight");
+    let cap_backlight_timeout = caps(state, "backlightTimeout");
     let cap_backlight_schedule = caps(state, "backlightSchedule");
     let cap_fn_lock = caps(state, "fnLock");
     let cap_hotkeys = caps(state, "hotkeys");
@@ -153,6 +154,13 @@ pub fn build(
     let cap_touchpad = caps(state, "touchpad");
     let cap_force_pad = caps(state, "forcePad");
     let cap_touchscreen = caps(state, "touchscreen");
+    let gesture_supported = [
+        caps(state, "gestureBrightness"),
+        caps(state, "gestureVolume"),
+        caps(state, "gestureControlCenter"),
+        caps(state, "gestureWindowCorners"),
+    ];
+    let any_gesture = gesture_supported.iter().any(|&supported| supported);
 
     let (mut cmds, mut hits, left_bottom) = region(
         gfx,
@@ -192,27 +200,29 @@ pub fn build(
                     }
                     c.segmented(&level_options, false);
 
-                    let timeout_label = c.t("keyboard.backlight.timeout");
-                    c.sub_label(&timeout_label);
-                    let mut timeouts: Vec<i32> = TIMEOUT_CHOICES.to_vec();
-                    if !timeouts.contains(&backlight_timeout) {
-                        timeouts.push(backlight_timeout);
-                        timeouts.sort_unstable();
+                    if cap_backlight_timeout {
+                        let timeout_label = c.t("keyboard.backlight.timeout");
+                        c.sub_label(&timeout_label);
+                        let mut timeouts: Vec<i32> = TIMEOUT_CHOICES.to_vec();
+                        if !timeouts.contains(&backlight_timeout) {
+                            timeouts.push(backlight_timeout);
+                            timeouts.sort_unstable();
+                        }
+                        let mut timeout_options = Vec::new();
+                        for seconds in timeouts {
+                            let label = c.tf("common.seconds", &[("n", seconds.to_string())]);
+                            timeout_options.push(seg(
+                                &label,
+                                backlight_timeout == seconds,
+                                Some(cmd_action(
+                                    cmd::KEYBOARD_SET_BACKLIGHT_TIMEOUT,
+                                    json!(seconds),
+                                    "backlight",
+                                )),
+                            ));
+                        }
+                        c.segmented(&timeout_options, false);
                     }
-                    let mut timeout_options = Vec::new();
-                    for seconds in timeouts {
-                        let label = c.tf("common.seconds", &[("n", seconds.to_string())]);
-                        timeout_options.push(seg(
-                            &label,
-                            backlight_timeout == seconds,
-                            Some(cmd_action(
-                                cmd::KEYBOARD_SET_BACKLIGHT_TIMEOUT,
-                                json!(seconds),
-                                "backlight",
-                            )),
-                        ));
-                    }
-                    c.segmented(&timeout_options, false);
 
                     if cap_backlight_schedule {
                         let schedule_enable_label =
@@ -409,7 +419,7 @@ pub fn build(
         right_w,
         mouse,
         |b| {
-            if cap_touchpad {
+            if cap_touchpad && any_gesture {
                 b.card(|c| {
                     let title = c.t("touch.gestures.title");
                     let meta = c.t("touch.gestures.meta");
@@ -418,23 +428,28 @@ pub fn build(
                         let hint = c.t("touch.gestures.newGenNote");
                         c.hint_box(&hint, false);
                     }
-                    let gestures: [(&str, &str, &str, bool); 4] = [
-                        ("brightness", "bright", "blue", gesture_brightness),
-                        ("volume", "volume", "teal", gesture_volume),
+                    let gestures: [(&str, &str, &str, bool, bool); 4] = [
+                        ("brightness", "bright", "blue", gesture_brightness, gesture_supported[0]),
+                        ("volume", "volume", "teal", gesture_volume, gesture_supported[1]),
                         (
                             "controlCenter",
                             "window",
                             "purple",
                             gesture_control_center,
+                            gesture_supported[2],
                         ),
                         (
                             "windowCorners",
                             "grid",
                             "orange",
                             gesture_window_corners,
+                            gesture_supported[3],
                         ),
                     ];
-                    for &(key, icon, color, enabled) in &gestures {
+                    for &(key, icon, color, enabled, supported) in &gestures {
+                        if !supported {
+                            continue;
+                        }
                         let row_title = c.t(&format!("gesture.{key}"));
                         let row_desc = c.t(&format!("gesture.{key}.desc"));
                         let payload = json!({"gesture": key, "enabled": !enabled});

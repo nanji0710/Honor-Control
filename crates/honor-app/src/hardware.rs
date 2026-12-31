@@ -233,32 +233,29 @@ fn tuning_candidate_paths() -> Vec<PathBuf> {
             paths.push(directory.join("Xml").join("HunterCampCustomMode.xml"));
         }
     }
-    let program_files = shell::program_files_dir();
-    paths.push(
-        program_files
-            .join("Honor")
-            .join("HunterCamp")
-            .join("Xml")
-            .join("HunterCampCustomMode.xml"),
-    );
-    paths.push(
-        program_files
-            .join("HONOR")
-            .join("HunterCamp")
-            .join("Xml")
-            .join("HunterCampCustomMode.xml"),
-    );
+    for program_files in shell::program_files_dirs() {
+        for vendor in ["Honor", "HONOR"] {
+            let candidate = program_files
+                .join(vendor)
+                .join("HunterCamp")
+                .join("Xml")
+                .join("HunterCampCustomMode.xml");
+            if !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
+    }
     paths
 }
 
 fn load_tuning_profile() -> Option<(PerformanceTuningProfile, HnSdk)> {
     let sdk = HnSdk::load_candidates()?;
-    let is_5070ti = sdk.is_5070ti_gpu();
+    let gpu_name = gpu::probe_gpu_name();
     for path in tuning_candidate_paths() {
         let Ok(xml) = fs::read_to_string(&path) else {
             continue;
         };
-        if let Some(profile) = PerformanceTuningProfile::try_parse(&xml, is_5070ti) {
+        if let Some(profile) = PerformanceTuningProfile::try_parse(&xml, gpu_name.as_deref()) {
             return Some((profile, sdk));
         }
     }
@@ -286,16 +283,13 @@ fn apply_performance_tuning(value: &str, persist: bool) -> Result<(), ApplyError
 }
 
 fn apply_cpu_power_limits(value: &str, persist: bool) -> Result<(), ApplyError> {
-    let serialized = if let Some((profile, sdk)) = load_tuning_profile() {
-        let limits = profile.try_parse_cpu_limits(value).ok_or(ApplyError::Unparsed)?;
-        if !sdk.is_cpu_power_limit_supported() {
-            return Err(ApplyError::failed("CPU power limits are not supported."));
-        }
-        PerformanceTuningProfile::serialize_cpu_limits(limits)
-    } else {
-        let parsed = gpu::parse_cpu_power_values(value).ok_or(ApplyError::Unparsed)?;
-        format!("{},{},{},{}", parsed.0, parsed.1, parsed.2, parsed.3)
-    };
+    let (profile, sdk) = load_tuning_profile()
+        .ok_or_else(|| ApplyError::failed("Could not read the HunterCamp custom mode profile."))?;
+    if !sdk.is_cpu_power_limit_supported() {
+        return Err(ApplyError::failed("CPU power limits are not supported."));
+    }
+    let limits = profile.try_parse_cpu_limits(value).ok_or(ApplyError::Unparsed)?;
+    let serialized = PerformanceTuningProfile::serialize_cpu_limits(limits);
     let (pl1, pl2, tau, tcc) =
         gpu::parse_cpu_power_values(&serialized).ok_or(ApplyError::Unparsed)?;
     gpu::apply_cpu_power_limits_via_helper(pl1, pl2, tau, tcc).map_err(ApplyError::failed)?;
@@ -305,12 +299,29 @@ fn apply_cpu_power_limits(value: &str, persist: bool) -> Result<(), ApplyError> 
     Ok(())
 }
 
+fn gpu_overclock_profile_enabled() -> Option<bool> {
+    for path in tuning_candidate_paths() {
+        let Ok(xml) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Some(enabled) = PerformanceTuningProfile::try_read_gpu_overclock_enabled(&xml) {
+            return Some(enabled);
+        }
+    }
+    None
+}
+
 fn apply_gpu_overclock(value: &str, persist: bool) -> Result<(), ApplyError> {
     let offsets = parse_gpu_overclock_offsets(value).ok_or(ApplyError::Unparsed)?;
     let sdk = HnSdk::load_candidates()
         .ok_or_else(|| ApplyError::failed("HONOR HNSDK is not available."))?;
     if !sdk.is_gpu_overclock_supported() {
         return Err(ApplyError::failed("GPU overclocking is not supported."));
+    }
+    if gpu_overclock_profile_enabled() != Some(true) {
+        return Err(ApplyError::failed(
+            "GPU overclocking is not enabled in the HunterCamp profile.",
+        ));
     }
     let (ok, status) = sdk.set_gpu_overclock(offsets.core_mhz, offsets.memory_mhz);
     if !ok || status != 0 {

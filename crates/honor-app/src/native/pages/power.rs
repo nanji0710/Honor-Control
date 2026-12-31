@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use crate::native::gfx::{Gfx, Rect, TextAlign, TextVAlign};
 use crate::native::i18n::Lang;
 use crate::native::pages::{
-    caps, cmd, cmd_action, region, sbool, seg, sstr, sstr_or, value_at, Drafts, StatusMap,
+    caps, caps_list, cmd, cmd_action, region, sbool, seg, sstr, sstr_or, value_at, Drafts,
+    StatusMap,
 };
 use crate::native::theme::Theme;
 use crate::native::widgets::{
@@ -215,6 +216,23 @@ pub fn build(
     let cap_winpow = caps(state, "windowsPowerMode");
     let cap_alerts = caps(state, "powerAlerts");
     let cap_lid = caps(state, "lidOpenPowerOn");
+    let mut perf_modes = caps_list(state, "performanceModeList");
+    if perf_modes.is_empty() && cap_perf {
+        perf_modes = vec!["Smart".to_string(), "Performance".to_string(), "Hunter".to_string()];
+    }
+    let fan_level_max = num_or(state, &["capabilities", "fanLevelMax"], 0.0).max(0.0) as i32;
+    let cpu_range = |key: &str, fallback_min: f64, fallback_max: f64, fallback_step: f64| {
+        (
+            num_or(state, &["device", "cpuLimitRanges", key, "min"], fallback_min) as f32,
+            num_or(state, &["device", "cpuLimitRanges", key, "max"], fallback_max) as f32,
+            num_or(state, &["device", "cpuLimitRanges", key, "step"], fallback_step)
+                .max(1.0) as f32,
+        )
+    };
+    let (pl1_min, pl1_max, pl1_step) = cpu_range("pl1", 25.0, 85.0, 1.0);
+    let (pl2_min, pl2_max, pl2_step) = cpu_range("pl2", 35.0, 100.0, 1.0);
+    let (tau_min, tau_max, tau_step) = cpu_range("tau", 10.0, 56.0, 1.0);
+    let (tcc_min, tcc_max, tcc_step) = cpu_range("tcc", 75.0, 100.0, 1.0);
 
     let (mut cmds, mut hits, left_bottom) = region(
         gfx,
@@ -232,19 +250,22 @@ pub fn build(
                     let title = c.t("power.perf.title");
                     let meta = c.t("power.perf.meta");
                     c.card_head("bolt", "orange", &title, Some(&meta));
-                    let modes: [(&str, &str, &str); 3] = [
-                        ("Smart", "leaf", "teal"),
-                        ("Performance", "bolt", "orange"),
-                        ("Hunter", "flame", "red"),
-                    ];
+                    let mode_style = |mode: &str| -> (&'static str, &'static str) {
+                        match mode {
+                            "Hunter" => ("flame", "red"),
+                            "Performance" => ("bolt", "orange"),
+                            _ => ("leaf", "teal"),
+                        }
+                    };
                     let mut tiles = Vec::new();
-                    for &(mode, icon, color) in &modes {
+                    for mode in &perf_modes {
+                        let (icon, color) = mode_style(mode);
                         tiles.push(ChoiceTile {
                             title: c.t(&format!("perf.{mode}")),
                             desc: c.t(&format!("perf.{mode}.desc")),
                             icon,
                             color,
-                            selected: perf_mode.as_str() == mode,
+                            selected: perf_mode.as_str() == mode.as_str(),
                             action: cmd_action(
                                 cmd::POWER_SET_PERFORMANCE_MODE,
                                 json!(mode),
@@ -253,7 +274,7 @@ pub fn build(
                             swatch: None,
                         });
                     }
-                    c.choice_tiles(3, &tiles);
+                    c.choice_tiles(tiles.len().clamp(1, 3), &tiles);
                     let note = c.t("power.perf.note");
                     c.note(&note);
                     c.status_line("perf");
@@ -457,9 +478,9 @@ pub fn build(
                         &pl1_title,
                         Some(&pl1_desc),
                         cpu.pl1,
-                        25.0,
-                        85.0,
-                        1.0,
+                        pl1_min,
+                        pl1_max,
+                        pl1_step,
                         "W",
                         "",
                         "blue",
@@ -469,9 +490,9 @@ pub fn build(
                         &pl2_title,
                         Some(&pl2_desc),
                         cpu.pl2,
-                        35.0,
-                        100.0,
-                        1.0,
+                        pl2_min,
+                        pl2_max,
+                        pl2_step,
                         "W",
                         "",
                         "purple",
@@ -481,9 +502,9 @@ pub fn build(
                         &tau_title,
                         Some(&tau_desc),
                         cpu.tau,
-                        10.0,
-                        56.0,
-                        1.0,
+                        tau_min,
+                        tau_max,
+                        tau_step,
                         &sec_unit,
                         "",
                         "teal",
@@ -493,9 +514,9 @@ pub fn build(
                         &tcc_title,
                         Some(&tcc_desc),
                         cpu.tcc,
-                        75.0,
-                        100.0,
-                        1.0,
+                        tcc_min,
+                        tcc_max,
+                        tcc_step,
                         "°C",
                         "",
                         "orange",
@@ -522,10 +543,10 @@ pub fn build(
                     );
                     x += reset_drawn + btn_gap;
                     let payload = json!({
-                        "pl1": (cpu.pl1.round() as i64).clamp(25, 85),
-                        "pl2": (cpu.pl2.round() as i64).clamp(35, 100),
-                        "tau": (cpu.tau.round() as i64).clamp(10, 56),
-                        "tcc": (cpu.tcc.round() as i64).clamp(75, 100),
+                        "pl1": (cpu.pl1.round() as i64).clamp(pl1_min.round() as i64, pl1_max.round() as i64),
+                        "pl2": (cpu.pl2.round() as i64).clamp(pl2_min.round() as i64, pl2_max.round() as i64),
+                        "tau": (cpu.tau.round() as i64).clamp(tau_min.round() as i64, tau_max.round() as i64),
+                        "tcc": (cpu.tcc.round() as i64).clamp(tcc_min.round() as i64, tcc_max.round() as i64),
                     });
                     c.button(
                         x,
@@ -619,7 +640,8 @@ pub fn build(
                             c.tf("power.fan.levelValue", &[("level", level_text)]);
                         sub_label_pair(c, &level_label, &level_value);
                         let mut options = Vec::new();
-                        for level in 0..=4i32 {
+                        let max_level = fan_level_max.clamp(1, 32);
+                        for level in 0..=max_level {
                             let label = if level == 0 {
                                 c.t("common.auto")
                             } else {

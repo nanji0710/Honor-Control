@@ -159,6 +159,21 @@ pub fn caps(state: &Value, key: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub fn caps_list(state: &Value, key: &str) -> Vec<String> {
+    state
+        .get("capabilities")
+        .and_then(|v| v.get(key))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn confirm(lang: Lang, title_key: &str, body_key: &str, ok_key: &str, danger: bool) -> ConfirmSpec {
     ConfirmSpec {
         title: tr(lang, title_key),

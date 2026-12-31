@@ -34,16 +34,23 @@ use crate::native::i18n::{tr, trf, Lang};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayState {
     pub performance_mode: String,
+    pub performance_modes: Vec<String>,
     pub battery_mode: String,
     pub one_time_charge: bool,
+    pub charge_limit_supported: bool,
+    pub one_time_charge_supported: bool,
     pub backlight: String,
     pub backlight_timeout: u32,
+    pub backlight_supported: bool,
+    pub backlight_timeout_supported: bool,
     pub fn_lock: String,
+    pub fn_lock_supported: bool,
     pub win_key_lock: String,
     pub battery_percent: i32,
     pub cpu_temp: i32,
     pub eye_care_enabled: bool,
     pub eye_care_preset: String,
+    pub eye_care_supported: bool,
     pub current_rate: u32,
     pub supported_rates: Vec<u32>,
     pub refresh_auto: bool,
@@ -65,16 +72,27 @@ impl Default for TrayState {
     fn default() -> Self {
         Self {
             performance_mode: "Smart".to_string(),
+            performance_modes: vec![
+                "Smart".to_string(),
+                "Performance".to_string(),
+                "Hunter".to_string(),
+            ],
             battery_mode: "Disabled".to_string(),
             one_time_charge: false,
+            charge_limit_supported: true,
+            one_time_charge_supported: true,
             backlight: "Off".to_string(),
             backlight_timeout: 60,
+            backlight_supported: true,
+            backlight_timeout_supported: true,
             fn_lock: "Multimedia".to_string(),
+            fn_lock_supported: true,
             win_key_lock: "Normal".to_string(),
             battery_percent: 0,
             cpu_temp: 0,
             eye_care_enabled: false,
             eye_care_preset: "Standard".to_string(),
+            eye_care_supported: true,
             current_rate: 0,
             supported_rates: Vec::new(),
             refresh_auto: false,
@@ -105,21 +123,44 @@ impl TrayState {
             .map(str::to_string);
         let update_available =
             update_status.eq_ignore_ascii_case("available") && update_version.is_some();
+        let cap_or = |key: &str| bool_at(value, &["capabilities", key]).unwrap_or(true);
+        let performance_modes = match value
+            .get("capabilities")
+            .and_then(|caps| caps.get("performanceModeList"))
+            .and_then(Value::as_array)
+        {
+            Some(items) => items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+            None => vec![
+                "Smart".to_string(),
+                "Performance".to_string(),
+                "Hunter".to_string(),
+            ],
+        };
         Self {
             performance_mode: str_at(value, &["device", "performanceMode"])
                 .unwrap_or("Smart")
                 .to_string(),
+            performance_modes,
             battery_mode: str_at(value, &["device", "batteryMode"])
                 .unwrap_or("Disabled")
                 .to_string(),
             one_time_charge: bool_at(value, &["device", "oneTimeCharge"]).unwrap_or(false),
+            charge_limit_supported: cap_or("chargeLimit"),
+            one_time_charge_supported: cap_or("oneTimeCharge"),
             backlight: str_at(value, &["device", "backlightLevel"])
                 .unwrap_or("Off")
                 .to_string(),
             backlight_timeout: u32_at(value, &["device", "backlightTimeoutSec"]).unwrap_or(60),
+            backlight_supported: cap_or("backlight"),
+            backlight_timeout_supported: cap_or("backlightTimeout"),
             fn_lock: str_at(value, &["device", "fnLock"])
                 .unwrap_or("Multimedia")
                 .to_string(),
+            fn_lock_supported: cap_or("fnLock"),
             win_key_lock: str_at(value, &["device", "winKeyLock"])
                 .unwrap_or("Normal")
                 .to_string(),
@@ -129,6 +170,7 @@ impl TrayState {
             eye_care_preset: str_at(value, &["display", "eyeCare", "preset"])
                 .unwrap_or("Standard")
                 .to_string(),
+            eye_care_supported: cap_or("eyeCare"),
             current_rate: u32_at(value, &["display", "currentRate"]).unwrap_or(0),
             supported_rates: rates_at(value, &["display", "supportedRates"]),
             refresh_auto: bool_at(value, &["display", "refreshAuto"]).unwrap_or(false),
@@ -574,28 +616,33 @@ pub fn menu_spec(state: &TrayState) -> Vec<MenuEntry> {
     entries.push(MenuEntry::separator());
 
     // Performance mode.
-    let perf_entries = [
-        (PerformanceMode::Smart, "Smart"),
-        (PerformanceMode::Performance, "High performance"),
-        (PerformanceMode::Hunter, "HUNTER"),
-    ]
-    .into_iter()
-    .map(|(mode, label)| {
-        MenuEntry::check(
-            format!("perf:{}", mode.as_str()),
-            label,
-            state.performance_mode.eq_ignore_ascii_case(mode.as_str()),
-            true,
-        )
-    })
-    .collect();
-    entries.push(MenuEntry::submenu(
-        "menu:performance",
-        "Performance mode",
-        perf_entries,
-    ));
+    let perf_entries: Vec<MenuEntry> = state
+        .performance_modes
+        .iter()
+        .map(|mode| {
+            let label = match mode.as_str() {
+                "Hunter" => "HUNTER",
+                "Performance" => "High performance",
+                _ => "Smart",
+            };
+            MenuEntry::check(
+                format!("perf:{mode}"),
+                label,
+                state.performance_mode.eq_ignore_ascii_case(mode),
+                true,
+            )
+        })
+        .collect();
+    if !perf_entries.is_empty() {
+        entries.push(MenuEntry::submenu(
+            "menu:performance",
+            "Performance mode",
+            perf_entries,
+        ));
+    }
 
     // Charge limit.
+    if state.charge_limit_supported {
     let mut battery_entries = Vec::new();
     for (mode, label) in [
         (BatteryProtectionMode::Disabled, "Disabled"),
@@ -613,70 +660,85 @@ pub fn menu_spec(state: &TrayState) -> Vec<MenuEntry> {
             battery_entries.push(MenuEntry::separator());
         }
     }
-    battery_entries.push(MenuEntry::separator());
-    let can_start_once =
-        !state.one_time_charge && !state.battery_mode.eq_ignore_ascii_case("Disabled");
-    battery_entries.push(MenuEntry::check(
-        if state.one_time_charge {
-            "battery:once:off"
-        } else {
-            "battery:once:on"
-        },
-        "Charge to 100% once",
-        state.one_time_charge,
-        state.one_time_charge || can_start_once,
-    ));
+    if state.one_time_charge_supported {
+        battery_entries.push(MenuEntry::separator());
+        let can_start_once =
+            !state.one_time_charge && !state.battery_mode.eq_ignore_ascii_case("Disabled");
+        battery_entries.push(MenuEntry::check(
+            if state.one_time_charge {
+                "battery:once:off"
+            } else {
+                "battery:once:on"
+            },
+            "Charge to 100% once",
+            state.one_time_charge,
+            state.one_time_charge || can_start_once,
+        ));
+    }
     entries.push(MenuEntry::submenu(
         "menu:charge",
         "Charge limit",
         battery_entries,
     ));
+    }
 
     // Keyboard.
-    let mut keyboard_entries = Vec::new();
-    keyboard_entries.push(MenuEntry::header("backlight", "Backlight"));
-    for (level, label) in [
-        (KeyboardBacklightLevel::Off, "Off"),
-        (KeyboardBacklightLevel::Low, "Weak"),
-        (KeyboardBacklightLevel::High, "Strong"),
-    ] {
-        keyboard_entries.push(MenuEntry::check(
-            format!("backlight:{}", level.as_str()),
-            label,
-            state.backlight.eq_ignore_ascii_case(level.as_str()),
-            true,
-        ));
+    let mut keyboard_entries: Vec<MenuEntry> = Vec::new();
+    if state.backlight_supported {
+        keyboard_entries.push(MenuEntry::header("backlight", "Backlight"));
+        for (level, label) in [
+            (KeyboardBacklightLevel::Off, "Off"),
+            (KeyboardBacklightLevel::Low, "Weak"),
+            (KeyboardBacklightLevel::High, "Strong"),
+        ] {
+            keyboard_entries.push(MenuEntry::check(
+                format!("backlight:{}", level.as_str()),
+                label,
+                state.backlight.eq_ignore_ascii_case(level.as_str()),
+                true,
+            ));
+        }
     }
-    keyboard_entries.push(MenuEntry::separator());
-    keyboard_entries.push(MenuEntry::header("backlight_timeout", "Timeout"));
-    for (seconds, label) in [
-        (0u16, "Never"),
-        (15, "15 seconds"),
-        (30, "30 seconds"),
-        (60, "1 minute"),
-        (300, "5 minutes"),
-    ] {
-        keyboard_entries.push(MenuEntry::check(
-            format!("backlight_timeout:{seconds}"),
-            label,
-            state.backlight_timeout == u32::from(seconds),
-            true,
-        ));
+    if state.backlight_timeout_supported {
+        if !keyboard_entries.is_empty() {
+            keyboard_entries.push(MenuEntry::separator());
+        }
+        keyboard_entries.push(MenuEntry::header("backlight_timeout", "Timeout"));
+        for (seconds, label) in [
+            (0u16, "Never"),
+            (15, "15 seconds"),
+            (30, "30 seconds"),
+            (60, "1 minute"),
+            (300, "5 minutes"),
+        ] {
+            keyboard_entries.push(MenuEntry::check(
+                format!("backlight_timeout:{seconds}"),
+                label,
+                state.backlight_timeout == u32::from(seconds),
+                true,
+            ));
+        }
     }
-    keyboard_entries.push(MenuEntry::separator());
-    keyboard_entries.push(MenuEntry::header("fnlock", "F1–F12 mode"));
-    for (mode, label) in [
-        (FnLockMode::Multimedia, "Press F1–F12"),
-        (FnLockMode::FunctionKeys, "Press Fn + F1–F12"),
-    ] {
-        keyboard_entries.push(MenuEntry::check(
-            format!("fnlock:{}", mode.as_str()),
-            label,
-            state.fn_lock.eq_ignore_ascii_case(mode.as_str()),
-            true,
-        ));
+    if state.fn_lock_supported {
+        if !keyboard_entries.is_empty() {
+            keyboard_entries.push(MenuEntry::separator());
+        }
+        keyboard_entries.push(MenuEntry::header("fnlock", "F1–F12 mode"));
+        for (mode, label) in [
+            (FnLockMode::Multimedia, "Press F1–F12"),
+            (FnLockMode::FunctionKeys, "Press Fn + F1–F12"),
+        ] {
+            keyboard_entries.push(MenuEntry::check(
+                format!("fnlock:{}", mode.as_str()),
+                label,
+                state.fn_lock.eq_ignore_ascii_case(mode.as_str()),
+                true,
+            ));
+        }
     }
-    keyboard_entries.push(MenuEntry::separator());
+    if !keyboard_entries.is_empty() {
+        keyboard_entries.push(MenuEntry::separator());
+    }
     keyboard_entries.push(MenuEntry::header("winkey", "Windows key"));
     for (mode, label) in [
         (WinKeyLockMode::Normal, "Enabled"),
@@ -698,37 +760,39 @@ pub fn menu_spec(state: &TrayState) -> Vec<MenuEntry> {
 
     // Display & eye comfort.
     let mut display_entries = Vec::new();
-    display_entries.push(MenuEntry::check(
-        if state.eye_care_enabled {
-            "eyecare:off"
-        } else {
-            "eyecare:on"
-        },
-        "Eye comfort",
-        state.eye_care_enabled,
-        true,
-    ));
-    let temp_entries = [
-        (EyeCareTemperature::Cool, "Cool"),
-        (EyeCareTemperature::Standard, "Neutral"),
-        (EyeCareTemperature::Warm, "Warm"),
-    ]
-    .into_iter()
-    .map(|(preset, label)| {
-        MenuEntry::check(
-            format!("eyecare_temp:{}", preset.as_str()),
-            label,
-            state.eye_care_preset.eq_ignore_ascii_case(preset.as_str()),
+    if state.eye_care_supported {
+        display_entries.push(MenuEntry::check(
+            if state.eye_care_enabled {
+                "eyecare:off"
+            } else {
+                "eyecare:on"
+            },
+            "Eye comfort",
             state.eye_care_enabled,
-        )
-    })
-    .collect();
-    display_entries.push(MenuEntry::submenu(
-        "menu:eye_temperature",
-        "Colour temperature",
-        temp_entries,
-    ));
-    display_entries.push(MenuEntry::separator());
+            true,
+        ));
+        let temp_entries = [
+            (EyeCareTemperature::Cool, "Cool"),
+            (EyeCareTemperature::Standard, "Neutral"),
+            (EyeCareTemperature::Warm, "Warm"),
+        ]
+        .into_iter()
+        .map(|(preset, label)| {
+            MenuEntry::check(
+                format!("eyecare_temp:{}", preset.as_str()),
+                label,
+                state.eye_care_preset.eq_ignore_ascii_case(preset.as_str()),
+                state.eye_care_enabled,
+            )
+        })
+        .collect();
+        display_entries.push(MenuEntry::submenu(
+            "menu:eye_temperature",
+            "Colour temperature",
+            temp_entries,
+        ));
+        display_entries.push(MenuEntry::separator());
+    }
 
     let has_rates = !state.supported_rates.is_empty();
     let mut rate_entries = Vec::new();
@@ -1525,6 +1589,59 @@ mod tests {
                 .iter()
                 .any(|entry| matches!(entry, MenuEntry::Item { id, .. } if id == "update_install"))
         );
+    }
+
+    #[test]
+    fn menu_spec_hides_controls_missing_from_capabilities() {
+        let mut value = sample_state_json();
+        value["capabilities"] = json!({
+            "performanceModeList": [],
+            "chargeLimit": false,
+            "oneTimeCharge": false,
+            "backlight": false,
+            "backlightTimeout": false,
+            "fnLock": false,
+            "eyeCare": false,
+            "touchscreen": false
+        });
+        let state = TrayState::from_json(&value);
+        let spec = menu_spec(&state);
+        assert!(state.performance_modes.is_empty());
+        assert!(!spec.iter().any(|entry| matches!(entry, MenuEntry::Submenu { id, .. } if id == "menu:performance")));
+        assert!(!spec.iter().any(|entry| matches!(entry, MenuEntry::Submenu { id, .. } if id == "menu:charge")));
+        let display = spec
+            .iter()
+            .find_map(|entry| match entry {
+                MenuEntry::Submenu { id, entries, .. } if id == "menu:display" => Some(entries),
+                _ => None,
+            })
+            .expect("display submenu");
+        assert!(!display.iter().any(|entry| matches!(entry, MenuEntry::Check { id, .. } if id.starts_with("eyecare:"))));
+        assert!(!display.iter().any(|entry| matches!(entry, MenuEntry::Submenu { id, .. } if id == "menu:eye_temperature")));
+        assert!(!display.iter().any(|entry| matches!(entry, MenuEntry::Check { id, .. } if id.starts_with("touchscreen:"))));
+        let keyboard = spec
+            .iter()
+            .find_map(|entry| match entry {
+                MenuEntry::Submenu { id, entries, .. } if id == "menu:keyboard" => Some(entries),
+                _ => None,
+            })
+            .expect("keyboard submenu");
+        assert!(!keyboard.iter().any(|entry| matches!(entry, MenuEntry::Check { id, .. } if id.starts_with("backlight:") || id.starts_with("backlight_timeout:") || id.starts_with("fnlock:"))));
+        assert!(keyboard.iter().any(|entry| matches!(entry, MenuEntry::Check { id, .. } if id.starts_with("winkey:"))));
+
+        let partial = sample_state_json();
+        let mut partial = partial;
+        partial["capabilities"] = json!({ "performanceModeList": ["Smart", "Performance"], "chargeLimit": true, "oneTimeCharge": false, "backlight": true, "backlightTimeout": true, "fnLock": true, "eyeCare": true, "touchscreen": false });
+        let spec = menu_spec(&TrayState::from_json(&partial));
+        let perf = spec
+            .iter()
+            .find_map(|entry| match entry {
+                MenuEntry::Submenu { id, entries, .. } if id == "menu:performance" => Some(entries),
+                _ => None,
+            })
+            .expect("performance submenu");
+        assert!(perf.iter().any(|entry| matches!(entry, MenuEntry::Check { id, .. } if id == "perf:Performance")));
+        assert!(!perf.iter().any(|entry| matches!(entry, MenuEntry::Check { id, .. } if id == "perf:Hunter")));
     }
 
     #[test]

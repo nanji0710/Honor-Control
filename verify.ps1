@@ -122,7 +122,8 @@ foreach ($flag in @(
     '--install-privileged-tasks', '--uninstall-privileged-tasks', '--remove-privileged-task',
     '--run-pending-hardware-command', '--gpu-mode-helper', '--cpu-power-limits-helper',
     '--restart-after', '--grant-camera-access', '--grant-brightness-access',
-    '--apply-camera-off', '--set-camera-off', '--read-charger-watts'
+    '--apply-camera-off', '--set-camera-off', '--read-charger-watts',
+    '--probe-hnsdk', '--probe-bios', '--probe-touchpad', '--probe-capabilities'
 )) {
     $found = Get-ChildItem (Join-Path $root 'crates') -Recurse -Include *.rs |
         Select-String -SimpleMatch $flag | Select-Object -First 1
@@ -140,5 +141,12 @@ Assert-True ((Get-Content (Join-Path $root 'LICENSE') -Raw).Contains('Wintego'))
 $manifest = Get-Content (Join-Path $root 'Cargo.toml') -Raw
 Assert-True (-not $manifest.Contains('console = true')) 'release exe must use the Windows GUI subsystem'
 Assert-Contains 'crates\honor-app\build.rs' 'Honor Control' 'resource display name'
+Assert-Contains 'crates\honor-app\src\backend.rs' '--probe-bios' 'BIOS capability probe must back UI gating'
+Assert-Contains 'crates\honor-platform\src\sensors.rs' 'probe_bios_capabilities' 'BIOS read-only capability probe must remain'
+Assert-Contains 'crates\honor-app\src\backend.rs' 'performanceModeList' 'performance modes must be capability-gated'
+Assert-Contains 'crates\honor-app\src\backend.rs' 'gestureWindowCorners' 'touchpad gestures must be capability-gated'
+Assert-Contains 'crates\honor-platform\src\sensors.rs' 'BiosProbe' 'read-only BIOS capability probe must remain'
+Assert-True (-not ((Get-Content (Join-Path $root 'crates\honor-devices\src\input.rs') -Raw).Contains('SUPPORTED_TOUCHPAD_DEVICES'))) 'touchpad detection must not use a fixed VID/PID whitelist'
+Assert-True (-not ((Get-Content (Join-Path $root 'crates\honor-app\src\backend.rs') -Raw).Contains('"performanceModes": true'))) 'performanceModes must not be hardcoded true'
 
 Write-Host "verify.ps1 passed: $script:Checks checks plus cargo test --workspace (version $version)"

@@ -83,18 +83,51 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
     }
     if args.get(1).map(String::as_str) == Some("--probe-hnsdk") {
         let sdk = HnSdk::load_candidates();
+        let gpu_name = gpu::probe_gpu_name();
         let value = match sdk {
             Some(sdk) => serde_json::json!({
                 "available": true,
                 "fanLevel": sdk.is_fan_level_supported(),
+                "fanLevelCount": sdk.fan_level_count(),
+                "fanLevelMax": sdk.fan_level_max(),
+                "systemFan": sdk.is_system_fan_supported(),
+                "highPerformanceMode": sdk.supports_high_performance_mode(),
+                "hunterMode": sdk.supports_hunter_mode(),
+                "modeFlagsAvailable": sdk.mode_flags_available(),
+                "basicTuning": sdk.is_basic_tuning_supported(),
                 "cpuLimits": sdk.is_cpu_power_limit_supported(),
                 "gpuOverclock": sdk.is_gpu_overclock_supported(),
                 "is5070Ti": sdk.is_5070ti_gpu(),
+                "supportMode": sdk.support_mode(),
+                "gpuName": gpu_name,
                 "resolvedPath": sdk.resolved_path().to_string_lossy(),
             }),
-            None => serde_json::json!({ "available": false }),
+            None => serde_json::json!({ "available": false, "gpuName": gpu_name }),
         };
         println!("{value}");
+        return Some(0);
+    }
+    if args.get(1).map(String::as_str) == Some("--probe-bios") {
+        let mut session =
+            honor_platform::wmi::WmiSession::with_timeout(Duration::from_secs(3));
+        let probe = honor_platform::sensors::probe_bios_capabilities(&mut session);
+        let value = serde_json::to_value(probe).unwrap_or_default();
+        println!("{value}");
+        return Some(0);
+    }
+    if args.get(1).map(String::as_str) == Some("--probe-touchpad") {
+        let link = honor_devices::input::TouchpadVendorLink::new();
+        let value = serde_json::json!({
+            "supported": link.is_supported(),
+            "forcePad": link.supports_force_pad_feel(),
+            "discovery": link.describe_discovery(),
+        });
+        println!("{value}");
+        return Some(0);
+    }
+    if args.get(1).map(String::as_str) == Some("--probe-capabilities") {
+        honor_platform::init_process_security();
+        println!("{}", crate::backend::capabilities_json());
         return Some(0);
     }
     let action = cli::parse(args);

@@ -558,6 +558,110 @@ pub fn read_backlight_timeout(session: &mut WmiSession) -> Result<Option<u16>, W
     Ok(parse_backlight_timeout(&output))
 }
 
+/// Read-only support probe for the BIOS WMI commands the capabilities depend
+/// on. `None` means the probe could not decide (for example access denied or a
+/// timeout); callers must not treat that as "unsupported".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiosProbe {
+    pub interface: Option<bool>,
+    pub performance_mode: Option<bool>,
+    pub performance_mode_raw: Option<u8>,
+    pub battery_thresholds: Option<bool>,
+    pub backlight_mode: Option<bool>,
+    pub backlight_timeout: Option<bool>,
+    pub fn_lock: Option<bool>,
+    pub lid_open_power_on: Option<bool>,
+    pub fan_read: Option<bool>,
+    pub temperature_read: Option<bool>,
+    pub fan_indices: u8,
+}
+
+fn classify_probe(
+    result: Result<bool, WmiError>,
+    interface: &mut Option<bool>,
+) -> Option<bool> {
+    match result {
+        Ok(supported) => {
+            *interface = Some(true);
+            Some(supported)
+        }
+        Err(WmiError::BiosRejected(_)) => {
+            *interface = Some(true);
+            Some(false)
+        }
+        Err(WmiError::InterfaceNotFound) => {
+            if interface.is_none() {
+                *interface = Some(false);
+            }
+            Some(false)
+        }
+        Err(_) => None,
+    }
+}
+
+fn classify_opt<T>(
+    result: Result<Option<T>, WmiError>,
+    interface: &mut Option<bool>,
+) -> Option<bool> {
+    classify_probe(result.map(|value| value.is_some()), interface)
+}
+
+/// Probes all known read commands once. Safe to call without elevation: no
+/// write commands are issued and every helper is read-only.
+pub fn probe_bios_capabilities(session: &mut WmiSession) -> BiosProbe {
+    let mut interface = None;
+    let performance = read_performance_mode(session);
+    let performance_mode_raw = performance.as_ref().ok().copied().flatten();
+    let performance_mode = classify_opt(performance, &mut interface);
+    if interface == Some(false) {
+        return BiosProbe {
+            interface,
+            ..Default::default()
+        };
+    }
+    let battery_thresholds = classify_probe(
+        read_battery_thresholds(session).map(|(start, end)| start.is_some() && end.is_some()),
+        &mut interface,
+    );
+    let backlight_mode = classify_opt(read_backlight_mode(session), &mut interface);
+    let backlight_timeout = classify_opt(read_backlight_timeout(session), &mut interface);
+    let fn_lock = classify_opt(read_fn_lock_mode(session), &mut interface);
+    let lid_open_power_on = classify_opt(read_lid_open_power_on(session), &mut interface);
+    let mut fan_indices = 0u8;
+    let mut fan_read = None;
+    for index in 0..4u8 {
+        let result = read_fan(session, index);
+        let supported = classify_probe(
+            result.map(|(rpm, target)| rpm.is_some() || target.is_some()),
+            &mut interface,
+        );
+        if fan_read.is_none() && supported.is_some() {
+            fan_read = supported;
+        }
+        if supported == Some(true) {
+            fan_indices = fan_indices.saturating_add(1);
+        }
+    }
+    if fan_indices > 0 {
+        fan_read = Some(true);
+    }
+    let temperature_read = classify_opt(read_cpu_temperature(session), &mut interface);
+    BiosProbe {
+        interface,
+        performance_mode,
+        performance_mode_raw,
+        battery_thresholds,
+        backlight_mode,
+        backlight_timeout,
+        fn_lock,
+        lid_open_power_on,
+        fan_read,
+        temperature_read,
+        fan_indices,
+    }
+}
+
 /// Best-effort read of all fields in one session; unsupported commands leave
 /// their field as `None` (mirrors `HardwareSensorController.ReadAndStore`).
 pub fn read_sensor_snapshot(session: &mut WmiSession) -> HardwareSensorSnapshot {
@@ -1193,5 +1297,48 @@ mod tests {
             DOTNET_EPOCH_OFFSET_SECONDS * DOTNET_TICKS_PER_SECOND
         );
         assert_eq!(unix_to_dotnet_ticks(1, 500), 621_355_968_010_000_005);
+    }
+
+    #[test]
+    fn bios_probe_classification_distinguishes_refusal_and_unknown() {
+        let mut interface = None;
+        assert_eq!(
+            classify_probe(Err(WmiError::InterfaceNotFound), &mut interface),
+            Some(false)
+        );
+        assert_eq!(interface, Some(false));
+
+        let mut interface = None;
+        assert_eq!(
+            classify_probe(Err(WmiError::BiosRejected(1)), &mut interface),
+            Some(false)
+        );
+        assert_eq!(interface, Some(true));
+
+        let mut interface = None;
+        assert_eq!(
+            classify_probe(Err(WmiError::AccessDenied), &mut interface),
+            None
+        );
+        assert_eq!(interface, None);
+
+        // A successful command keeps interface=true even if a later command
+        // cannot be classified.
+        let mut interface = Some(true);
+        assert_eq!(
+            classify_probe(Err(WmiError::InterfaceNotFound), &mut interface),
+            Some(false)
+        );
+        assert_eq!(interface, Some(true));
+
+        let probe = BiosProbe {
+            interface: Some(true),
+            performance_mode: Some(true),
+            ..Default::default()
+        };
+        let value = serde_json::to_value(probe).unwrap();
+        assert_eq!(value["backlightMode"], serde_json::Value::Null);
+        let parsed: BiosProbe = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed, probe);
     }
 }

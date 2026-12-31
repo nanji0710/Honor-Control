@@ -384,12 +384,15 @@ impl PerformanceTuningProfile {
         Some(parsed)
     }
 
-    /// Parses the installed HunterCamp XML selecting the 5070Ti or non-5070Ti CPU/GPU blocks.
-    pub fn try_parse(xml: &str, is_5070ti: bool) -> Option<Self> {
+    /// Parses the installed HunterCamp XML, selecting the enabled CPU/GPU block
+    /// whose `Name` best matches the runtime GPU name (for example `5070Ti`
+    /// or `5060/5070`). Returns `None` when the GPU cannot be matched to an
+    /// enabled block instead of guessing a model-specific fallback.
+    pub fn try_parse(xml: &str, gpu_name: Option<&str>) -> Option<Self> {
         let root = crate::xml::parse(xml).ok()?;
         let custom_default = root.child("CustomDefault")?;
-        let cpu_default = select_gpu_block(custom_default.children_named("CPUBase"), is_5070ti)?;
-        let gpu_default = select_gpu_block(custom_default.children_named("GPUBase"), is_5070ti)?;
+        let cpu_default = select_gpu_block(custom_default.children_named("CPUBase"), gpu_name)?;
+        let gpu_default = select_gpu_block(custom_default.children_named("GPUBase"), gpu_name)?;
 
         let mut ranges = [TuningRange {
             min: 0,
@@ -452,6 +455,20 @@ impl PerformanceTuningProfile {
         Some((core, memory))
     }
 
+    /// Whether `<GPUAdvanced>` enables overclocking (`IsEnable` and
+    /// `Overclocking` both not false). `None` when the block is absent.
+    pub fn try_read_gpu_overclock_enabled(xml: &str) -> Option<bool> {
+        let root = crate::xml::parse(xml).ok()?;
+        let advanced = root.child("CustomDefault")?.child("GPUAdvanced")?;
+        let flag = |name: &str| {
+            advanced
+                .attr(name)
+                .map(|value| !value.trim().eq_ignore_ascii_case("false"))
+                .unwrap_or(true)
+        };
+        Some(flag("IsEnable") && flag("Overclocking"))
+    }
+
     /// Defaults with fallback to the vendor values (150 / 300 MHz) when XML is absent or invalid.
     pub fn gpu_overclock_defaults(xml: Option<&str>) -> crate::performance::GpuOverclockOffsets {
         let parsed = xml.and_then(Self::try_read_gpu_overclock_defaults);
@@ -474,24 +491,64 @@ pub fn supports_basic_tuning(support_mode: i32) -> bool {
     has_basic_tuning_support(support_mode)
 }
 
+fn normalized_gpu_text(text: &str) -> String {
+    text.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect()
+}
+
+/// Scores a block name such as `5060/5070` or `5070Ti` against the runtime
+/// adapter name; the longest matching token wins so `5070Ti` is preferred over
+/// a broader `5070` token on a 5070 Ti machine.
+fn gpu_block_match_score(block_name: &str, gpu_name: &str) -> usize {
+    let gpu = normalized_gpu_text(gpu_name);
+    if gpu.is_empty() {
+        return 0;
+    }
+    block_name
+        .split('/')
+        .map(normalized_gpu_text)
+        .filter(|token| !token.is_empty() && gpu.contains(token.as_str()))
+        .map(|token| token.len())
+        .max()
+        .unwrap_or(0)
+}
+
 fn select_gpu_block<'a>(
     blocks: impl Iterator<Item = &'a crate::xml::XmlElement>,
-    is_5070ti: bool,
+    gpu_name: Option<&str>,
 ) -> Option<&'a crate::xml::XmlElement> {
-    let list: Vec<&crate::xml::XmlElement> = blocks.collect();
-    let first = *list.first()?;
-    let contains_5070ti = |element: &&crate::xml::XmlElement| {
-        element
-            .attr("Name")
-            .is_some_and(|name| name.to_ascii_lowercase().contains("5070ti"))
-    };
-    if is_5070ti {
-        list.iter().copied().find(|element| contains_5070ti(element)).or(Some(first))
+    let enabled: Vec<&crate::xml::XmlElement> = blocks
+        .filter(|element| {
+            element
+                .attr("IsEnable")
+                .map(|value| !value.trim().eq_ignore_ascii_case("false"))
+                .unwrap_or(true)
+        })
+        .collect();
+    if enabled.is_empty() {
+        return None;
+    }
+    if let Some(gpu_name) = gpu_name.filter(|name| !name.trim().is_empty()) {
+        let mut best: Option<(usize, &crate::xml::XmlElement)> = None;
+        for block in &enabled {
+            let score = block
+                .attr("Name")
+                .map(|name| gpu_block_match_score(name, gpu_name))
+                .unwrap_or(0);
+            if score > 0 && best.map(|(top, _)| score > top).unwrap_or(true) {
+                best = Some((score, *block));
+            }
+        }
+        if let Some((_, block)) = best {
+            return Some(block);
+        }
+    }
+    if enabled.len() == 1 {
+        Some(enabled[0])
     } else {
-        list.iter()
-            .copied()
-            .find(|element| !contains_5070ti(element))
-            .or(Some(first))
+        None
     }
 }
 
@@ -579,7 +636,7 @@ mod tests {
 
     #[test]
     fn profile_parses_both_gpu_blocks() {
-        let profile = PerformanceTuningProfile::try_parse(XML, false).unwrap();
+        let profile = PerformanceTuningProfile::try_parse(XML, Some("NVIDIA GeForce RTX 5060 Laptop GPU")).unwrap();
         assert_eq!(profile.range(TuningParameter::CpuSinglePl1).max, 160);
         assert_eq!(profile.range(TuningParameter::GpuNvidiaDb).step, 5);
         assert_eq!(profile.defaults()[TuningParameter::CpuSinglePl1.index()], 155);
@@ -587,7 +644,7 @@ mod tests {
         assert_eq!(profile.initial_values()[TuningParameter::GpuNvidiaDb.index()], 10);
         assert_eq!(profile.initial_values()[TuningParameter::GpuMaxTgp.index()], 90);
 
-        let profile_ti = PerformanceTuningProfile::try_parse(XML, true).unwrap();
+        let profile_ti = PerformanceTuningProfile::try_parse(XML, Some("NVIDIA GeForce RTX 5070 Ti Laptop GPU")).unwrap();
         assert_eq!(profile_ti.defaults()[TuningParameter::CpuSinglePl1.index()], 160);
         assert_eq!(profile_ti.initial_values()[TuningParameter::CpuSinglePl1.index()], 150);
         assert_eq!(profile_ti.defaults()[TuningParameter::GpuCpuWattage.index()], 150);
@@ -617,7 +674,7 @@ mod tests {
 
     #[test]
     fn profile_cpu_limits_round_trip() {
-        let profile = PerformanceTuningProfile::try_parse(XML, false).unwrap();
+        let profile = PerformanceTuningProfile::try_parse(XML, Some("RTX 5060")).unwrap();
         let limits = profile.try_parse_cpu_limits("155,210,56,104").unwrap();
         assert_eq!(PerformanceTuningProfile::serialize_cpu_limits(limits), "155,210,56,104");
         assert_eq!(
@@ -642,22 +699,23 @@ mod tests {
 
     #[test]
     fn profile_handles_errors_and_selection_fallbacks() {
-        assert!(PerformanceTuningProfile::try_parse("not xml", false).is_none());
-        assert!(PerformanceTuningProfile::try_parse("<HunterCamp/>", false).is_none());
+        assert!(PerformanceTuningProfile::try_parse("not xml", None).is_none());
+        assert!(PerformanceTuningProfile::try_parse("<HunterCamp/>", None).is_none());
         assert!(PerformanceTuningProfile::try_parse(
             "<HunterCamp><CustomDefault><CPUBase Name=\"x\" /></CustomDefault></HunterCamp>",
-            false
+            Some("RTX 5060")
         )
         .is_none());
 
-        // Missing matching name falls back to the first block.
+        // A single enabled block is used even when the adapter name differs.
         let xml = r#"<HunterCamp>
           <CustomDefault>
             <CPUBase Name="Only" SinglePL1="100" SinglePL1Range="50-150" DoublePL1="100" DoublePL1Range="50-150" Tau="28" TauRange="10-100" SinglePL2="150" SinglePL2Range="50-200" TCC="95" TCCRange="80-100" />
             <GPUBase Name="Only" NvidiaDB="10" NvidiaDBRange="0-20/5" CPUMaxPower="0" CPUMaxPowerRange="0-20/5" MaxTGP="100" MaxTGPRange="60-120" MaxTemperature="85" MaxTemperatureRange="70-90" CPUWattage="120" CPUWattageRange="30-150" />
           </CustomDefault>
         </HunterCamp>"#;
-        let profile_ti = PerformanceTuningProfile::try_parse(xml, true).unwrap();
+        assert!(PerformanceTuningProfile::try_parse(xml, None).is_some());
+        let profile_ti = PerformanceTuningProfile::try_parse(xml, Some("RTX 5060")).unwrap();
         assert_eq!(profile_ti.defaults()[TuningParameter::CpuSinglePl1.index()], 100);
         assert_eq!(profile_ti.initial_values(), profile_ti.defaults());
 
@@ -665,9 +723,24 @@ mod tests {
             "</HunterCamp>",
             r#"<CustomState><CPUBase Name="Other" SinglePL1="120" /><GPUBase Name="Other" NvidiaDB="5" /></CustomState></HunterCamp>"#,
         );
-        let profile_state = PerformanceTuningProfile::try_parse(&with_state, false).unwrap();
+        let profile_state = PerformanceTuningProfile::try_parse(&with_state, Some("RTX 5060")).unwrap();
         assert_eq!(profile_state.initial_values()[TuningParameter::CpuSinglePl1.index()], 120);
         assert_eq!(profile_state.initial_values()[TuningParameter::GpuNvidiaDb.index()], 5);
+
+        // Two enabled blocks without a matching adapter name fail closed
+        // instead of guessing a model-specific block.
+        assert!(PerformanceTuningProfile::try_parse(XML, None).is_none());
+        assert!(PerformanceTuningProfile::try_parse(XML, Some("Intel Arc Graphics")).is_none());
+        assert!(PerformanceTuningProfile::try_parse(XML, Some("RTX 5070 Ti")).is_some());
+
+        // Disabled blocks are skipped even when their name matches.
+        let disabled = XML.replace(
+            "<CPUBase Name=\"5060/5070\" IsEnable=\"true\"",
+            "<CPUBase Name=\"5060/5070\" IsEnable=\"false\"",
+        );
+        let fallback = PerformanceTuningProfile::try_parse(&disabled, Some("RTX 5060")).unwrap();
+        assert_eq!(fallback.defaults()[TuningParameter::CpuSinglePl1.index()], 160);
+        assert!(PerformanceTuningProfile::try_parse(&disabled, None).is_none());
 
         assert!(PerformanceTuningProfile::try_read_gpu_overclock_defaults(XML).is_some());
         assert_eq!(
