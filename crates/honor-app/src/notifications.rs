@@ -248,6 +248,20 @@ unsafe extern "system" fn notify_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        notify_wnd_proc_inner(hwnd, message, wparam, lparam)
+    })) {
+        Ok(result) => result,
+        Err(_) => LRESULT(0),
+    }
+}
+
+unsafe fn notify_wnd_proc_inner(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match message {
         WM_PAINT => {
             let mut paint = PAINTSTRUCT::default();

@@ -1728,18 +1728,23 @@ mod platform {
         _rect: *mut RECT,
         data: LPARAM,
     ) -> BOOL {
-        let context = unsafe { &mut *(data.0 as *mut MonitorEnumContext) };
-        let mut info = MONITORINFOEXW::default();
-        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-        if unsafe {
-            GetMonitorInfoW(monitor, &mut info.monitorInfo as *mut MONITORINFO)
-        }
-        .as_bool()
-        {
-            let device_name = from_wide(&info.szDevice);
-            if !device_name.is_empty() {
-                context.monitors.push((monitor, device_name));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let context = unsafe { &mut *(data.0 as *mut MonitorEnumContext) };
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            if unsafe {
+                GetMonitorInfoW(monitor, &mut info.monitorInfo as *mut MONITORINFO)
             }
+            .as_bool()
+            {
+                let device_name = from_wide(&info.szDevice);
+                if !device_name.is_empty() {
+                    context.monitors.push((monitor, device_name));
+                }
+            }
+        }));
+        if result.is_err() {
+            return BOOL(0);
         }
         BOOL(1)
     }

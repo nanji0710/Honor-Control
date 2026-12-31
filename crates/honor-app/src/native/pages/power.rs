@@ -222,9 +222,18 @@ pub fn build(
     }
     let fan_level_max = num_or(state, &["capabilities", "fanLevelMax"], 0.0).max(0.0) as i32;
     let cpu_range = |key: &str, fallback_min: f64, fallback_max: f64, fallback_step: f64| {
+        let raw_min =
+            num_or(state, &["device", "cpuLimitRanges", key, "min"], fallback_min) as f32;
+        let raw_max =
+            num_or(state, &["device", "cpuLimitRanges", key, "max"], fallback_max) as f32;
+        let (min, max) = if raw_min <= raw_max {
+            (raw_min, raw_max)
+        } else {
+            (raw_max, raw_min)
+        };
         (
-            num_or(state, &["device", "cpuLimitRanges", key, "min"], fallback_min) as f32,
-            num_or(state, &["device", "cpuLimitRanges", key, "max"], fallback_max) as f32,
+            min,
+            max,
             num_or(state, &["device", "cpuLimitRanges", key, "step"], fallback_step)
                 .max(1.0) as f32,
         )

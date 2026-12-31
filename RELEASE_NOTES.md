@@ -9,6 +9,7 @@ Added:
 
 Fixed:
 
+- The app no longer crashes when the panel is minimized or restored: a minimized window reports a zero-sized client, the layout falls back to 100 logical pixels high, and the scrollbar thumb clamp then received `min = 28.0, max = 20.0`, panicking inside the Win32 callback where Rust cannot unwind. The scrollbar minimum is now bounded by the track height and slider/CPU ranges are normalized before clamping. Win32 callbacks (panel, tray, notification, monitor enumeration) catch panics internally, and a startup panic hook writes the panic message, source location and backtrace directly to the log instead of aborting silently.
 - The panel no longer shows a thin white border around its edges: the borderless `WS_THICKFRAME` window now disables the Windows 11 DWM border and non-client painting, and the back buffer uses the exact client rectangle instead of a rounded logical-to-physical size.
 - Tray context menus are deferred until the shell right-click notification returns, duplicate right-clicks are coalesced, and the menu is built from the cached state without cloning or running `state_json()` on the UI thread; the popup opens without animation so submenus no longer stall or fail to appear.
 - Dropdowns and time selectors now open reliably: the popup menu is deferred until mouse-up with capture and anchored under the clicked control instead of being opened while the mouse button is still down, where Windows could dismiss it immediately.

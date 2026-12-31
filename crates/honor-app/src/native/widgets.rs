@@ -931,6 +931,7 @@ impl<'a> Builder<'a> {
         prefix: &str,
         color: &str,
     ) {
+        let (min, max) = if min <= max { (min, max) } else { (max, min) };
         let y = self.y;
         let value_text = format!("{prefix}{}{}", format_number(value), unit);
         let value_w = self.text_width(&value_text, 12.0, true) + 4.0;

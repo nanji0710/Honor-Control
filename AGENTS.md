@@ -150,6 +150,7 @@
 ### 异常与日志
 
 - 用 `thiserror` 定义有类型的错误，按外部接口真实契约映射：WMI 拒绝访问是 `WmiError::AccessDenied`，固件拒绝是 `BiosRejected(code)`（保留错误码），不要伪造成功或读残留 Win32 错误码。日志保留真实原因。
+- `main` 开头安装 `log::install_panic_hook`，panic 消息/源码位置/回溯直接追加到日志（不取 `LOG_LOCK`，避免锁内 panic 卡死）；Win32/COM 回调必须在回调内部 `catch_unwind` 且用普通 `unsafe fn` 承载内部实现（`extern "system"` 内 panic 无法跨 ABI 展开，会直接终止进程并由 WER 记为 `0xc0000409`）。
 - 辅助模式失败必须写日志并返回约定退出码：`0` 成功、`1` 执行失败、`2` 参数无效/清理失败、`3` 仍有硬件命令占用（`--remove-privileged-task`）。启动/headless/backend 路径不可用 `unwrap()` 处理不可信输入。
 - 日志超过 1 MB 轮转到 `HonorMagicBookHelper.log.1`；不要在运行中删除整个数据目录（会重建），清理只在退出流程做。
 
@@ -174,6 +175,7 @@
 - **操作结果**：按钮/开关/命令通过 `StatusMap`（key 为 `"page|status"`）显示 `applying/applied/failed/busy/unconfirmed/declined`；危害操作必须带 `ConfirmSpec`（危险样式）并走模态确认；只有真实 `applied` 才能显示已应用。
 - **窗口行为**：窗口为无边框 `WS_POPUP|WS_THICKFRAME`，`WM_NCHITTEST` 提供标题栏拖动/缩放/自定义标题栏按钮；关闭按钮销毁面板窗口回到托盘（再次打开重建），退出只由托盘菜单或清理流程负责；最小化/最大化/置顶/重置位置走 `WindowAction`。
 - **无边框与 DWM**：保留 `WS_THICKFRAME` 缩放时 Windows 11 会沿客户区画 1 px DWM 边框；`apply_dwm_theme` 设 `DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE`，面板处理 `WM_NCPAINT`/`WM_NCACTIVATE`，back buffer 尺寸取 `GetClientRect` 的实际物理像素。
+- **最小化与动态范围**：最小化时 `WM_SIZE` 报告 0×0，`logical_w/h` 仍按最小 100 逻辑像素排版，滚动条 `track_h` 可能只有 20 px；`f32::clamp` 前必须把下界限制为 `28.0_f32.min(track_h)`，动态滑块与 CPU 范围同样先保证 `min <= max`，否则 panic 发生在 Win32 回调内会直接终止进程。
 - **弹出菜单**：下拉与托盘菜单都只在鼠标事件返回后经 posted 消息进入 `TrackPopupMenuEx`（带 `TPM_RETURNCMD|TPM_NOANIMATION`），不要在按下或托盘回调里直接开模态菜单；托盘右键合并重复请求，禁止在 UI 线程调用 `state_json()`。
 - **页面**：固定 8 页（overview/power/keyboard/display/audio/services/settings/drivers），在 `native/pages/mod.rs` 的 `build_page` 与 `native/mod.rs` 的 `PAGE_DEFS` 注册。每页导出 `build(...) -> (Vec<Cmd>, Vec<Hit>, f32)`，只做布局与命中区域，不发请求、不阻塞。
 - **窗口/线程边界**：所有 GDI+、窗口和托盘操作只在 UI 线程；后台线程只通过 `UiBridge::post` 发事件并用 `PostMessageW(WM_APP_WAKE)` 唤醒；关闭/退出时先停止事件运行时与更新 watcher，再销毁窗口并调用 `backend::shutdown_eye_care()`。

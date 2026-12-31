@@ -32,6 +32,7 @@ use std::sync::Arc;
 use honor_platform::privileged;
 
 fn main() {
+    log::install_panic_hook();
     // Headless task/helper modes must run before any UI or WebView-free window code.
     let args: Vec<String> = std::env::args().collect();
     if let Some(code) = headless::dispatch(&args) {

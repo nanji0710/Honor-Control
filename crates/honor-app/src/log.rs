@@ -3,6 +3,7 @@
 //! Keeps the C# log path `%LOCALAPPDATA%\HonorMagicBookHelper\HonorMagicBookHelper.log`
 //! so existing support instructions and log collection keep working.
 
+use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -65,4 +66,39 @@ pub fn info(message: &str) {
 
 pub fn error(message: &str) {
     write("ERROR", message);
+}
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Writes panic details directly to the log file without taking `LOG_LOCK`, so
+/// a panic while the logger is locked still leaves a crash record. GUI builds
+/// have no visible stderr, and panics in Win32 callbacks abort the process.
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let mut report = String::new();
+        let _ = writeln!(report, "message: {info}");
+        if let Some(location) = info.location() {
+            let _ = writeln!(
+                report,
+                "location: {}:{}:{}",
+                location.file(),
+                location.line(),
+                location.column()
+            );
+        }
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let _ = writeln!(report, "backtrace:\n{backtrace}");
+        let path = log_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = write!(file, "[{}] [PANIC] {}", unix_seconds(), report);
+        }
+    }));
 }

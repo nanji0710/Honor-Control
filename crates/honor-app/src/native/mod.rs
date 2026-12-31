@@ -467,6 +467,22 @@ unsafe extern "system" fn tray_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // A panic crossing a Win32 callback is not unwind-safe on GNU Windows and
+    // aborts the whole process instead of reaching the thread boundary.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        tray_wnd_proc_inner(hwnd, message, wparam, lparam)
+    })) {
+        Ok(result) => result,
+        Err(_) => LRESULT(0),
+    }
+}
+
+unsafe fn tray_wnd_proc_inner(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match message {
         WM_APP_WAKE => LRESULT(0),
         WM_APP_TRAY => {
@@ -1298,7 +1314,8 @@ fn layout_inner(inner: &mut Inner, width: f32, height: f32) -> LayoutResult {
         let track_y = content_rect.y + 8.0;
         let track_h = (content_rect.h - 16.0).max(20.0);
         let content_height = content_rect.h + max_scroll - 24.0;
-        let thumb_h = (track_h * (content_rect.h / content_height.max(1.0))).clamp(28.0, track_h);
+        let min_thumb = 28.0_f32.min(track_h);
+        let thumb_h = (track_h * (content_rect.h / content_height.max(1.0))).clamp(min_thumb, track_h);
         let progress = (scroll_y / max_scroll).clamp(0.0, 1.0);
         let thumb_y = track_y + (track_h - thumb_h) * progress;
         overlay.push(Cmd::Rect {
@@ -1528,6 +1545,20 @@ fn paint_panel(app: &App, hwnd: HWND) {
 }
 
 unsafe extern "system" fn panel_wnd_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        panel_wnd_proc_inner(hwnd, message, wparam, lparam)
+    })) {
+        Ok(result) => result,
+        Err(_) => LRESULT(0),
+    }
+}
+
+unsafe fn panel_wnd_proc_inner(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
