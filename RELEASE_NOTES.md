@@ -8,7 +8,7 @@ Fixed:
 
 Changed:
 
-- Smoother panel interaction without increasing memory usage: removed the per-frame working-set trim that forced the next frame to fault every page back in (trimming now runs while the panel is closed or destroyed), cached GDI+ text measurements and rounded paths, drew square rectangles directly instead of building paths, skipped the redundant full-window clear, cached service-manager queries and unchanged tray tooltips/DWM theme updates, and skipped repaints on non-overview pages when only live sensor values changed. Measured private working set remains about 1.5 MB in the tray and 5.6–6.6 MB with the panel open.
+- Smoother panel interaction without increasing memory usage: removed the per-frame working-set trim that forced the next frame to fault every page back in (trimming now runs while the panel is closed or destroyed), cached GDI+ text measurements and rounded paths, drew square rectangles directly instead of building paths, skipped the redundant full-window clear, cached service-manager queries and unchanged tray tooltips/DWM theme updates, and skipped repaints on non-overview pages when only live sensor values changed. Measured private working set remains about 1.5 MB in the tray and 5.6–7.9 MB with the panel open (including after interaction).
 
 ## Honor Control 3.3.2
 
