@@ -202,6 +202,14 @@ fn apply_fan_level(value: &str, persist: bool) -> Result<(), ApplyError> {
     let sdk = HnSdk::load_candidates()
         .ok_or_else(|| ApplyError::failed("HONOR HNSDK is not available."))?;
     if !sdk.is_fan_level_supported() {
+        let caps = sdk.capabilities();
+        if caps.fan_level_enable
+            && (caps.hunter_mode_able || caps.high_performance_mode_able)
+        {
+            return Err(ApplyError::failed(
+                "Fan levels are only available in HUNTER mode.",
+            ));
+        }
         return Err(ApplyError::failed("Fan level control is not supported."));
     }
     let max = sdk.fan_level_max().max(0);

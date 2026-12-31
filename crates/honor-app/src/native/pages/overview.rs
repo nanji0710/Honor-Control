@@ -5,19 +5,11 @@ use serde_json::Value;
 use crate::native::gfx::{Cmd, Gfx, Rect, TextAlign, TextVAlign};
 use crate::native::i18n::{tr, trf, Lang};
 use crate::native::pages::{
-    caps, format_gb, format_rate, region, sbool, sf64, si64, sstr, sstr_or, StatusMap,
+    caps, format_gb, format_rate, region, sbool, sf64, si64, sstr, sstr_or, Drafts, StatusMap,
 };
 use crate::native::theme::Theme;
 use crate::native::widgets::{Action, Hit};
-
-const DEFAULT_TILES: &[&str] = &[
-    "battery",
-    "performance",
-    "refresh_rate",
-    "eye_care",
-    "backlight",
-    "windows_theme",
-];
+use honor_core::tiles::{self, OverviewTileKind};
 
 struct TileDef {
     id: &'static str,
@@ -42,6 +34,7 @@ const TILE_DEFS: &[TileDef] = &[
     TileDef { id: "backlight_schedule", icon: "awake", color: "purple", cap: Some("backlightSchedule") },
     TileDef { id: "fn_lock", icon: "keyboard", color: "blue", cap: Some("fnLock") },
     TileDef { id: "win_key_lock", icon: "lock", color: "red", cap: Some("winKeyLock") },
+    TileDef { id: "external_brightness", icon: "monitor", color: "blue", cap: Some("externalBrightness") },
     TileDef { id: "touchscreen", icon: "touch", color: "teal", cap: Some("touchscreen") },
     TileDef { id: "touchpad_pressure", icon: "touch", color: "pink", cap: Some("forcePad") },
     TileDef { id: "touchpad_haptics", icon: "touch", color: "pink", cap: Some("forcePad") },
@@ -54,10 +47,21 @@ const TILE_DEFS: &[TileDef] = &[
     TileDef { id: "mic_scene", icon: "mic", color: "green", cap: Some("microphone") },
     TileDef { id: "call_noise_reduction", icon: "phone", color: "red", cap: Some("callNoise") },
     TileDef { id: "auto_start", icon: "rocket", color: "green", cap: None },
+    TileDef { id: "function_hotkeys", icon: "keyboard", color: "blue", cap: Some("hardwareHotkeys") },
+    TileDef { id: "low_charger_alert", icon: "plug", color: "orange", cap: Some("powerAlerts") },
+    TileDef { id: "low_battery_alert", icon: "battery", color: "red", cap: Some("powerAlerts") },
+    TileDef { id: "notifications", icon: "bell", color: "purple", cap: None },
 ];
 
 fn tile_def(id: &str) -> Option<&'static TileDef> {
     TILE_DEFS.iter().find(|def| def.id == id)
+}
+
+pub fn tile_kind_supported(state: &Value, kind: OverviewTileKind) -> bool {
+    let Some(def) = tile_def(kind.id()) else {
+        return false;
+    };
+    def.cap.map(|cap| caps(state, cap)).unwrap_or(true)
 }
 
 struct TileView {
@@ -72,6 +76,7 @@ fn tile_view(lang: Lang, state: &Value, def: &TileDef) -> TileView {
     let disp = state.get("display").unwrap_or(&Value::Null);
     let audio = state.get("audio").unwrap_or(&Value::Null);
     let settings = state.get("settings").unwrap_or(&Value::Null);
+    let services = state.get("services").unwrap_or(&Value::Null);
     let t = |key: &str| tr(lang, key);
     match def.id {
         "battery" => {
@@ -307,6 +312,46 @@ fn tile_view(lang: Lang, state: &Value, def: &TileDef) -> TileView {
                 on,
             }
         }
+        "external_brightness" => {
+            let on = sbool(disp, &["externalSync"]);
+            TileView {
+                value: t(if on { "tile.stateOn" } else { "tile.stateOff" }),
+                sub: t("tile.external_brightness.sub"),
+                on,
+            }
+        }
+        "function_hotkeys" => {
+            let on = sbool(services, &["hotkeysEnabled"]);
+            TileView {
+                value: t(if on { "tile.stateOn" } else { "tile.stateOff" }),
+                sub: t("tile.function_hotkeys.sub"),
+                on,
+            }
+        }
+        "low_charger_alert" => {
+            let on = sbool(d, &["alerts", "lowCharger"]);
+            TileView {
+                value: t(if on { "tile.stateOn" } else { "tile.stateOff" }),
+                sub: t("tile.low_charger_alert.sub"),
+                on,
+            }
+        }
+        "low_battery_alert" => {
+            let on = sbool(d, &["alerts", "lowBattery"]);
+            TileView {
+                value: t(if on { "tile.stateOn" } else { "tile.stateOff" }),
+                sub: t("tile.low_battery_alert.sub"),
+                on,
+            }
+        }
+        "notifications" => {
+            let on = sbool(settings, &["notifications"]);
+            TileView {
+                value: t(if on { "tile.stateOn" } else { "tile.stateOff" }),
+                sub: t("tile.notifications.sub"),
+                on,
+            }
+        }
         _ => TileView {
             value: String::new(),
             sub: String::new(),
@@ -385,12 +430,124 @@ fn stat_card(
     bottom - y
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_small_button(
+    gfx: &mut Gfx,
+    theme: &Theme,
+    cmds: &mut Vec<Cmd>,
+    hits: &mut Vec<Hit>,
+    mouse: (f32, f32),
+    x: f32,
+    y: f32,
+    width: f32,
+    label: &str,
+    icon: Option<&str>,
+    primary: bool,
+    action: Action,
+) {
+    let height = 30.0;
+    let rect = Rect::new(x, y, width, height);
+    let hovered = rect.contains(mouse.0, mouse.1);
+    let (bg, fg, border) = if primary {
+        (
+            if hovered {
+                crate::native::gfx::mix(theme.accent, crate::native::gfx::rgb(255, 255, 255), 0.12)
+            } else {
+                theme.accent
+            },
+            theme.accent_fg,
+            None,
+        )
+    } else {
+        (
+            if hovered { theme.card_hover } else { theme.card },
+            theme.text,
+            Some((theme.stroke_strong, 1.0)),
+        )
+    };
+    cmds.push(Cmd::Rect {
+        rect,
+        radius: 5.0,
+        fill: Some(bg),
+        stroke: border,
+        gradient: None,
+    });
+    let text_w = gfx.text_width(label, 11.5, primary);
+    let icon_w = if icon.is_some() { 15.0 } else { 0.0 };
+    let start = x + (width - (text_w + icon_w)) / 2.0;
+    if let Some(icon_name) = icon {
+        cmds.push(Cmd::Text {
+            rect: Rect::new(start, y, icon_w, height),
+            text: crate::native::widgets::icon_glyph(icon_name).to_string(),
+            size: 11.0,
+            bold: false,
+            color: fg,
+            align: TextAlign::Left,
+            valign: TextVAlign::Middle,
+            wrap: false,
+            icon: true,
+        });
+    }
+    cmds.push(Cmd::Text {
+        rect: Rect::new(start + icon_w, y, text_w + 2.0, height),
+        text: label.to_string(),
+        size: 11.5,
+        bold: primary,
+        color: fg,
+        align: TextAlign::Left,
+        valign: TextVAlign::Middle,
+        wrap: false,
+        icon: false,
+    });
+    hits.push(Hit { rect, action });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_tile_control(
+    theme: &Theme,
+    cmds: &mut Vec<Cmd>,
+    hits: &mut Vec<Hit>,
+    mouse: (f32, f32),
+    x: f32,
+    y: f32,
+    size: f32,
+    icon: &str,
+    enabled: bool,
+    action: Action,
+) {
+    let rect = Rect::new(x, y, size, size);
+    let hovered = enabled && rect.contains(mouse.0, mouse.1);
+    let fill = if hovered { theme.card_hover } else { theme.segmented_bg };
+    let color = if enabled { theme.sub } else { theme.muted };
+    cmds.push(Cmd::Rect {
+        rect,
+        radius: 5.0,
+        fill: Some(fill),
+        stroke: Some((theme.stroke, 1.0)),
+        gradient: None,
+    });
+    cmds.push(Cmd::Text {
+        rect,
+        text: crate::native::widgets::icon_glyph(icon).to_string(),
+        size: 10.5,
+        bold: false,
+        color,
+        align: TextAlign::Center,
+        valign: TextVAlign::Middle,
+        wrap: false,
+        icon: true,
+    });
+    if enabled {
+        hits.push(Hit { rect, action });
+    }
+}
 pub fn build(
     gfx: &mut Gfx,
     theme: &Theme,
     lang: Lang,
     state: &Value,
     statuses: &StatusMap,
+    drafts: &Drafts,
     left: f32,
     top: f32,
     width: f32,
@@ -447,13 +604,21 @@ pub fn build(
             trf(lang, "overview.memSub", &[("pct", format!("{mem_pct:.1}")), ("avail", format!("{mem_avail:.1}"))]), Some(mem_pct),
         ),
     ];
-    let mut max_bottom = y;
+    let mut row_cards = Vec::with_capacity(row1.len());
+    let mut row_max = 0.0f32;
     for (i, (icon, color, title, value, unit, sub, meter)) in row1.iter().enumerate() {
         let x = left + i as f32 * (col_w + gap);
+        let start = cmds.len();
         let h = stat_card(gfx, theme, lang, statuses, state, x, y, col_w, mouse, icon, color, title, value, unit.as_str(), sub.as_str(), *meter, &mut cmds, &mut hits);
-        max_bottom = max_bottom.max(y + h);
+        row_cards.push(start);
+        row_max = row_max.max(h);
     }
-    y = max_bottom + gap;
+    for start in row_cards {
+        if let Some(Cmd::Rect { rect, .. }) = cmds.get_mut(start) {
+            rect.h = row_max;
+        }
+    }
+    y += row_max + gap;
 
     let row2 = [
         (
@@ -469,51 +634,167 @@ pub fn build(
             t("overview.netSub"), None,
         ),
     ];
-    let mut max_bottom = y;
+    let mut row_cards = Vec::with_capacity(row2.len());
+    let mut row_max = 0.0f32;
     for (i, (icon, color, title, value, unit, sub, meter)) in row2.iter().enumerate() {
         let x = left + i as f32 * (col_w + gap);
+        let start = cmds.len();
         let h = stat_card(gfx, theme, lang, statuses, state, x, y, col_w, mouse, icon, color, title, value, unit, sub, *meter, &mut cmds, &mut hits);
-        max_bottom = max_bottom.max(y + h);
+        row_cards.push(start);
+        row_max = row_max.max(h);
     }
-    y = max_bottom + 18.0;
+    for start in row_cards {
+        if let Some(Cmd::Rect { rect, .. }) = cmds.get_mut(start) {
+            rect.h = row_max;
+        }
+    }
+    y += row_max + 18.0;
 
     // Quick tiles.
-    let stored_tiles: Vec<String> = state
-        .get("tiles")
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
-        .unwrap_or_default();
-    let tile_ids: Vec<String> = if stored_tiles.is_empty() {
-        DEFAULT_TILES.iter().map(|s| s.to_string()).collect()
-    } else {
-        stored_tiles
+    let tiles_edit = drafts.tiles_edit;
+    let configured: Vec<OverviewTileKind> = match state.get("tiles").and_then(Value::as_array) {
+        Some(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(OverviewTileKind::from_id)
+            .collect(),
+        None => tiles::DEFAULT_IDS.to_vec(),
     };
-    let mut visible: Vec<(&'static TileDef, TileView)> = Vec::new();
-    for id in tile_ids {
-        let Some(def) = tile_def(&id) else { continue };
-        if let Some(cap) = def.cap {
-            if !caps(state, cap) {
-                continue;
-            }
-        }
-        visible.push((def, tile_view(lang, state, def)));
-        if visible.len() >= 8 {
-            break;
-        }
+    let visible: Vec<(OverviewTileKind, &'static TileDef, TileView)> = tiles::visible_entries(
+        &configured,
+        |kind| tile_kind_supported(state, kind),
+    )
+    .into_iter()
+    .filter_map(|(kind, _raw)| {
+        tile_def(kind.id()).map(|def| (kind, def, tile_view(lang, state, def)))
+    })
+    .take(tiles::MAX_TILES)
+    .collect();
+
+    // Quick section header with edit actions.
+    let header_y = y;
+    cmds.push(Cmd::Text {
+        rect: Rect::new(left, header_y, width * 0.5, 20.0),
+        text: t("overview.quick.title"),
+        size: 13.0,
+        bold: true,
+        color: theme.text,
+        align: TextAlign::Left,
+        valign: TextVAlign::Top,
+        wrap: false,
+        icon: false,
+    });
+    let hint_text = if tiles_edit {
+        t("overview.quick.editHint")
+    } else {
+        t("overview.quick.hint")
+    };
+    cmds.push(Cmd::Text {
+        rect: Rect::new(left, header_y + 22.0, (width - 190.0).max(80.0), 16.0),
+        text: hint_text,
+        size: 10.0,
+        bold: false,
+        color: theme.muted,
+        align: TextAlign::Left,
+        valign: TextVAlign::Top,
+        wrap: false,
+        icon: false,
+    });
+    let button_width = |gfx: &mut Gfx, label: &str, icon: Option<&str>, primary: bool| -> f32 {
+        let text_w = gfx.text_width(label, 11.5, primary);
+        (text_w + if icon.is_some() { 15.0 } else { 0.0 } + 24.0).max(64.0)
+    };
+    let mut button_x = left + width;
+    if tiles_edit {
+        let done_label = t("overview.quick.done");
+        let done_w = button_width(gfx, &done_label, Some("check"), true);
+        button_x -= done_w;
+        draw_small_button(
+            gfx,
+            theme,
+            &mut cmds,
+            &mut hits,
+            mouse,
+            button_x,
+            header_y,
+            done_w,
+            &done_label,
+            Some("check"),
+            true,
+            Action::TilesToggleEdit,
+        );
+        let reset_label = t("overview.quick.reset");
+        let reset_w = button_width(gfx, &reset_label, Some("refresh"), false);
+        button_x -= reset_w + 8.0;
+        draw_small_button(
+            gfx,
+            theme,
+            &mut cmds,
+            &mut hits,
+            mouse,
+            button_x,
+            header_y,
+            reset_w,
+            &reset_label,
+            Some("refresh"),
+            false,
+            Action::TilesReset,
+        );
+    } else {
+        let edit_label = t("overview.quick.edit");
+        let edit_w = button_width(gfx, &edit_label, None, false);
+        button_x -= edit_w;
+        draw_small_button(
+            gfx,
+            theme,
+            &mut cmds,
+            &mut hits,
+            mouse,
+            button_x,
+            header_y,
+            edit_w,
+            &edit_label,
+            None,
+            false,
+            Action::TilesToggleEdit,
+        );
     }
+    y = header_y + 48.0;
+
     let cols = 3usize;
     let tile_w = (width - gap * (cols as f32 - 1.0)) / cols as f32;
     let tile_h = 96.0;
+    let visible_count = visible.len();
+    if visible.is_empty() && !tiles_edit {
+        let empty = t("overview.quick.editHint");
+        cmds.push(Cmd::Text {
+            rect: Rect::new(left, y, width, 20.0),
+            text: empty,
+            size: 11.0,
+            bold: false,
+            color: theme.muted,
+            align: TextAlign::Left,
+            valign: TextVAlign::Top,
+            wrap: false,
+            icon: false,
+        });
+        y += 26.0;
+    }
     let mut index = 0usize;
     while index < visible.len() {
         let row = &visible[index..(index + cols).min(visible.len())];
-        for (col, (def, view)) in row.iter().enumerate() {
+        for (col, (kind, def, view)) in row.iter().enumerate() {
+            let visible_index = index + col;
             let x = left + col as f32 * (tile_w + gap);
             let rect = Rect::new(x, y, tile_w, tile_h);
-            let hovered = rect.contains(mouse.0, mouse.1);
+            let hovered = rect.contains(mouse.0, mouse.1) && !tiles_edit;
             let (fg, bg) = theme.tint(def.color);
             let fill = if hovered { theme.card_hover } else { theme.card };
-            let stroke = if view.on { (theme.accent_line, 1.0) } else { (theme.stroke, 1.0) };
+            let stroke = if tiles_edit || view.on {
+                (theme.accent_line, 1.0)
+            } else {
+                (theme.stroke, 1.0)
+            };
             cmds.push(Cmd::Rect {
                 rect,
                 radius: 8.0,
@@ -539,22 +820,24 @@ pub fn build(
                 wrap: false,
                 icon: true,
             });
-            if view.on {
-                cmds.push(Cmd::Circle {
-                    cx: x + tile_w - 18.0,
-                    cy: y + 19.0,
-                    r: 5.0,
-                    fill: Some(theme.accent),
-                    stroke: None,
-                });
-            } else {
-                cmds.push(Cmd::Circle {
-                    cx: x + tile_w - 18.0,
-                    cy: y + 19.0,
-                    r: 4.0,
-                    fill: None,
-                    stroke: Some((theme.stroke_strong, 1.0)),
-                });
+            if !tiles_edit {
+                if view.on {
+                    cmds.push(Cmd::Circle {
+                        cx: x + tile_w - 18.0,
+                        cy: y + 19.0,
+                        r: 5.0,
+                        fill: Some(theme.accent),
+                        stroke: None,
+                    });
+                } else {
+                    cmds.push(Cmd::Circle {
+                        cx: x + tile_w - 18.0,
+                        cy: y + 19.0,
+                        r: 4.0,
+                        fill: None,
+                        stroke: Some((theme.stroke_strong, 1.0)),
+                    });
+                }
             }
             let name = t(&format!("tile.{}.name", def.id));
             cmds.push(Cmd::Text {
@@ -590,16 +873,213 @@ pub fn build(
                 wrap: false,
                 icon: false,
             });
-            hits.push(Hit {
-                rect,
-                action: Action::OverviewTile(def.id.to_string()),
-            });
+            if tiles_edit {
+                let control = 22.0;
+                let controls_y = y + 8.0;
+                let remove_x = x + tile_w - 10.0 - control;
+                let right_x = remove_x - 4.0 - control;
+                let left_x = right_x - 4.0 - control;
+                draw_tile_control(
+                    theme,
+                    &mut cmds,
+                    &mut hits,
+                    mouse,
+                    left_x,
+                    controls_y,
+                    control,
+                    "chevron-left",
+                    visible_index > 0,
+                    Action::TilesMove {
+                        id: kind.id().to_string(),
+                        delta: -1,
+                    },
+                );
+                draw_tile_control(
+                    theme,
+                    &mut cmds,
+                    &mut hits,
+                    mouse,
+                    right_x,
+                    controls_y,
+                    control,
+                    "chevron-right",
+                    visible_index + 1 < visible_count,
+                    Action::TilesMove {
+                        id: kind.id().to_string(),
+                        delta: 1,
+                    },
+                );
+                draw_tile_control(
+                    theme,
+                    &mut cmds,
+                    &mut hits,
+                    mouse,
+                    remove_x,
+                    controls_y,
+                    control,
+                    "close",
+                    true,
+                    Action::TilesRemove(kind.id().to_string()),
+                );
+            } else {
+                hits.push(Hit {
+                    rect,
+                    action: Action::OverviewTile(def.id.to_string()),
+                });
+            }
         }
         y += tile_h + gap;
         index += cols;
     }
-    y += 4.0;
 
+    if tiles_edit {
+        let add_title = t("overview.quick.addLabel");
+        cmds.push(Cmd::Text {
+            rect: Rect::new(left, y, width, 20.0),
+            text: add_title,
+            size: 12.5,
+            bold: true,
+            color: theme.text,
+            align: TextAlign::Left,
+            valign: TextVAlign::Top,
+            wrap: false,
+            icon: false,
+        });
+        y += 24.0;
+        if configured.len() >= tiles::MAX_TILES {
+            let max_text = t("overview.quick.maxReached");
+            cmds.push(Cmd::Text {
+                rect: Rect::new(left, y, width, 18.0),
+                text: max_text,
+                size: 10.5,
+                bold: false,
+                color: theme.amber,
+                align: TextAlign::Left,
+                valign: TextVAlign::Top,
+                wrap: false,
+                icon: false,
+            });
+            y += 24.0;
+        } else {
+            let candidates: Vec<(&'static TileDef, OverviewTileKind)> = TILE_DEFS
+                .iter()
+                .filter_map(|def| {
+                    let kind = OverviewTileKind::from_id(def.id)?;
+                    if configured.contains(&kind) || !tile_kind_supported(state, kind) {
+                        return None;
+                    }
+                    Some((def, kind))
+                })
+                .collect();
+            if candidates.is_empty() {
+                let all_added = t("overview.quick.allAdded");
+                cmds.push(Cmd::Text {
+                    rect: Rect::new(left, y, width, 18.0),
+                    text: all_added,
+                    size: 10.5,
+                    bold: false,
+                    color: theme.muted,
+                    align: TextAlign::Left,
+                    valign: TextVAlign::Top,
+                    wrap: false,
+                    icon: false,
+                });
+                y += 26.0;
+            } else {
+                let add_gap = 8.0;
+                let add_w = (width - add_gap * 2.0) / 3.0;
+                let add_h = 38.0;
+                let mut cursor = 0usize;
+                while cursor < candidates.len() {
+                    let row = &candidates[cursor..(cursor + 3).min(candidates.len())];
+                    for (col, (def, kind)) in row.iter().enumerate() {
+                        let bx = left + col as f32 * (add_w + add_gap);
+                        let rect = Rect::new(bx, y, add_w, add_h);
+                        let hovered = rect.contains(mouse.0, mouse.1);
+                        cmds.push(Cmd::Rect {
+                            rect,
+                            radius: 6.0,
+                            fill: Some(if hovered { theme.card_hover } else { theme.card }),
+                            stroke: Some((theme.stroke, 1.0)),
+                            gradient: None,
+                        });
+                        let (fg, bg) = theme.tint(def.color);
+                        cmds.push(Cmd::Rect {
+                            rect: Rect::new(bx + 8.0, y + 8.0, 22.0, 22.0),
+                            radius: 5.0,
+                            fill: Some(bg),
+                            stroke: None,
+                            gradient: None,
+                        });
+                        cmds.push(Cmd::Text {
+                            rect: Rect::new(bx + 8.0, y + 8.0, 22.0, 22.0),
+                            text: crate::native::widgets::icon_glyph(def.icon).to_string(),
+                            size: 12.0,
+                            bold: false,
+                            color: fg,
+                            align: TextAlign::Center,
+                            valign: TextVAlign::Middle,
+                            wrap: false,
+                            icon: true,
+                        });
+                        let name = t(&format!("tile.{}.name", def.id));
+                        cmds.push(Cmd::Text {
+                            rect: Rect::new(bx + 38.0, y, add_w - 62.0, add_h),
+                            text: name,
+                            size: 11.0,
+                            bold: false,
+                            color: theme.text,
+                            align: TextAlign::Left,
+                            valign: TextVAlign::Middle,
+                            wrap: false,
+                            icon: false,
+                        });
+                        cmds.push(Cmd::Text {
+                            rect: Rect::new(bx + add_w - 26.0, y, 20.0, add_h),
+                            text: "+".to_string(),
+                            size: 16.0,
+                            bold: true,
+                            color: theme.accent,
+                            align: TextAlign::Center,
+                            valign: TextVAlign::Middle,
+                            wrap: false,
+                            icon: false,
+                        });
+                        hits.push(Hit {
+                            rect,
+                            action: Action::TilesAdd(kind.id().to_string()),
+                        });
+                    }
+                    y += add_h + add_gap;
+                    cursor += 3;
+                }
+                y += 4.0;
+            }
+        }
+    }
+
+    if let Some(entry) = statuses.get("overview|tiles") {
+        let color = match entry.kind {
+            crate::native::widgets::StatusKind::Applied => theme.green,
+            crate::native::widgets::StatusKind::Failed => theme.red,
+            crate::native::widgets::StatusKind::Declined => theme.muted,
+            _ => theme.amber,
+        };
+        let (_, text_h) = gfx.measure_text(&entry.text, 10.5, false, width);
+        cmds.push(Cmd::Text {
+            rect: Rect::new(left, y, width, text_h + 2.0),
+            text: entry.text.clone(),
+            size: 10.5,
+            bold: false,
+            color,
+            align: TextAlign::Left,
+            valign: TextVAlign::Top,
+            wrap: true,
+            icon: false,
+        });
+        y += text_h + 10.0;
+    }
+    y += 4.0;
     // Privileged hardware task card.
     let priv_info = state.get("settings").and_then(|s| s.get("privileged"));
     let task_ready = priv_info

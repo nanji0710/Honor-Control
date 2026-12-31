@@ -36,7 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
     HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, HWND_TOPMOST, HWND_NOTOPMOST, IDC_ARROW, MINMAXINFO,
-    MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SWP_NOMOVE, SWP_NOSIZE,
+    MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_NOMOVE, SWP_NOSIZE,
     SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_APP,
     WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
@@ -174,7 +174,7 @@ struct Inner {
 }
 
 impl Inner {
-    fn new(lang: Lang) -> Self {
+    fn new(lang: Lang, theme_dark: bool) -> Self {
         Self {
             state: Value::Null,
             page: "overview",
@@ -196,7 +196,7 @@ impl Inner {
             maximized: false,
             restore_rect: None,
             lang,
-            theme_dark: true,
+            theme_dark,
             toast: None,
         }
     }
@@ -235,6 +235,18 @@ fn initial_lang() -> Lang {
                 0x0019 => Lang::Ru,
                 _ => Lang::En,
             }
+        }
+    }
+}
+
+fn initial_theme_dark() -> bool {
+    let mode = store::read_enum::<honor_core::settings::AppThemeMode>(keys::THEME_MODE)
+        .unwrap_or(honor_core::settings::AppThemeMode::System);
+    match mode {
+        honor_core::settings::AppThemeMode::Dark => true,
+        honor_core::settings::AppThemeMode::Light => false,
+        honor_core::settings::AppThemeMode::System => {
+            crate::system::read_windows_theme() == "dark"
         }
     }
 }
@@ -295,6 +307,9 @@ fn request_refresh(app: &App) {
         .name("honor-state-refresh".to_string())
         .spawn(move || {
             let state = backend::state_json();
+            unsafe {
+                let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+            }
             bridge.post(UiEvent::StateReady(state));
         });
 }
@@ -598,7 +613,7 @@ fn create_panel_window(app: &App) -> Option<HWND> {
             y,
             width,
             height,
-            SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            SWP_FRAMECHANGED,
         );
     }
     let dark = app
@@ -1596,19 +1611,22 @@ unsafe extern "system" fn panel_wnd_proc(
             if let Some(app) = app() {
                 match wparam.0 as u32 {
                     0x1B => {
-                        let has_confirm = app
+                        let handled = app
                             .inner
                             .lock()
                             .map(|mut inner| {
                                 if inner.confirm.is_some() {
                                     inner.confirm = None;
                                     true
+                                } else if inner.drafts.tiles_edit {
+                                    inner.drafts.tiles_edit = false;
+                                    true
                                 } else {
                                     false
                                 }
                             })
                             .unwrap_or(false);
-                        if !has_confirm {
+                        if !handled {
                             close_panel(&app);
                         } else {
                             invalidate_panel(&app);
@@ -1931,15 +1949,73 @@ fn perform_action(app: &App, action: Action) {
                 inner.page = page;
                 inner.scroll.insert(page, 0.0);
                 inner.mouse = (-100.0, -100.0);
+                inner.drafts.tiles_edit = false;
             }
             invalidate_panel(app);
         }
         Action::Window(action) => handle_window_action(app, action),
         Action::Slider(_) => {}
         Action::OverviewTile(id) => {
-            if let Some((command, value)) = overview_tile_command(app, &id) {
-                dispatch_command(app, "overview", "tile", command, value);
+            let edit = app
+                .inner
+                .lock()
+                .map(|inner| inner.drafts.tiles_edit)
+                .unwrap_or(false);
+            if !edit {
+                if let Some((command, value)) = overview_tile_command(app, &id) {
+                    dispatch_command(app, "overview", "tile", command, value);
+                }
             }
+        }
+        Action::TilesToggleEdit => {
+            if let Ok(mut inner) = app.inner.lock() {
+                inner.drafts.tiles_edit = !inner.drafts.tiles_edit;
+            }
+            invalidate_panel(app);
+        }
+        Action::TilesReset => {
+            update_tiles(app, |_, _| honor_core::tiles::reset_to_default());
+        }
+        Action::TilesAdd(id) => {
+            let Some(kind) = honor_core::tiles::OverviewTileKind::from_id(&id) else {
+                return;
+            };
+            update_tiles(app, move |configured, _| {
+                if configured.len() >= honor_core::tiles::MAX_TILES {
+                    configured
+                } else {
+                    honor_core::tiles::add(&configured, kind)
+                }
+            });
+        }
+        Action::TilesRemove(id) => {
+            let Some(kind) = honor_core::tiles::OverviewTileKind::from_id(&id) else {
+                return;
+            };
+            update_tiles(app, move |configured, _| {
+                match configured.iter().position(|item| *item == kind) {
+                    Some(index) => honor_core::tiles::remove_at(&configured, index as i32),
+                    None => configured,
+                }
+            });
+        }
+        Action::TilesMove { id, delta } => {
+            let Some(kind) = honor_core::tiles::OverviewTileKind::from_id(&id) else {
+                return;
+            };
+            update_tiles(app, move |configured, state| {
+                match configured.iter().position(|item| *item == kind) {
+                    Some(index) => honor_core::tiles::move_visible(
+                        &configured,
+                        index as i32,
+                        delta,
+                        |candidate| {
+                            crate::native::pages::overview::tile_kind_supported(state, candidate)
+                        },
+                    ),
+                    None => configured,
+                }
+            });
         }
         Action::ResetCpu => {
             if let Ok(mut inner) = app.inner.lock() {
@@ -1988,6 +2064,33 @@ fn perform_action(app: &App, action: Action) {
         Action::TimeSelect(field) => show_time_menu(app, field),
         Action::HotkeySelect(key) => show_hotkey_menu(app, key),
     }
+}
+
+fn update_tiles(app: &App, update: impl FnOnce(Vec<honor_core::tiles::OverviewTileKind>, &Value) -> Vec<honor_core::tiles::OverviewTileKind>) {
+    let state = match app.inner.lock() {
+        Ok(inner) => inner.state.clone(),
+        Err(_) => return,
+    };
+    if state.is_null() {
+        return;
+    }
+    let configured: Vec<honor_core::tiles::OverviewTileKind> = match state
+        .get("tiles")
+        .and_then(Value::as_array)
+    {
+        Some(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(honor_core::tiles::OverviewTileKind::from_id)
+            .collect(),
+        None => honor_core::tiles::DEFAULT_IDS.to_vec(),
+    };
+    let next = update(configured, &state);
+    let value = json!(next
+        .iter()
+        .map(|kind| kind.id().to_string())
+        .collect::<Vec<_>>());
+    dispatch_command(app, "overview", "tiles", "tiles.set", value);
 }
 
 fn overview_tile_command(app: &App, id: &str) -> Option<(&'static str, Value)> {
@@ -2165,6 +2268,38 @@ fn overview_tile_command(app: &App, id: &str) -> Option<(&'static str, Value)> {
             let end = d.pointer("/backlightSchedule/end").and_then(Value::as_str).unwrap_or("23:00");
             let level = d.pointer("/backlightSchedule/level").and_then(Value::as_str).unwrap_or("Low");
             Some((pcmd::KEYBOARD_SET_BACKLIGHT_SCHEDULE, json!({ "enabled": !enabled, "start": start, "end": end, "level": level })))
+        }
+        "external_brightness" => {
+            let on = disp.get("externalSync").and_then(Value::as_bool).unwrap_or(false);
+            Some((pcmd::DISPLAY_SET_EXTERNAL_SYNC, json!(!on)))
+        }
+        "function_hotkeys" => {
+            let on = state
+                .pointer("/services/hotkeysEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            Some((pcmd::SERVICES_SET_HARDWARE_HOTKEYS, json!(!on)))
+        }
+        "low_charger_alert" => {
+            let on = d
+                .pointer("/alerts/lowCharger")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some((pcmd::POWER_SET_ALERTS, json!({ "lowCharger": !on })))
+        }
+        "low_battery_alert" => {
+            let on = d
+                .pointer("/alerts/lowBattery")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some((pcmd::POWER_SET_ALERTS, json!({ "lowBattery": !on })))
+        }
+        "notifications" => {
+            let on = settings
+                .get("notifications")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            Some((pcmd::SETTINGS_SET_NOTIFICATIONS, json!(!on)))
         }
         _ => None,
     }
@@ -2968,7 +3103,7 @@ pub fn run(backend: Arc<Backend>, guard: SingleInstanceGuard) {
         bridge: bridge.clone(),
         tray_hwnd: tray_atomic,
         panel_hwnd: panel_atomic,
-        inner: Mutex::new(Inner::new(initial_lang())),
+        inner: Mutex::new(Inner::new(initial_lang(), initial_theme_dark())),
         refreshing: AtomicBool::new(false),
         events: Mutex::new(None),
         update_watcher: Mutex::new(None),
@@ -2991,6 +3126,10 @@ pub fn run(backend: Arc<Backend>, guard: SingleInstanceGuard) {
     let gesture_bridge = bridge.clone();
     crate::gestures::start(move || gesture_bridge.post(UiEvent::ShowPanel));
     start_background_services(&app, guard);
+    // Warm the state (including probe caches and capabilities) while the tray
+    // starts, so the first panel open paints content immediately instead of a
+    // long loading frame.
+    request_refresh(&app);
 
     let mut msg = MSG::default();
     loop {

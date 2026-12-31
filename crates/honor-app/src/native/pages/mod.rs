@@ -109,6 +109,7 @@ pub struct Drafts {
     pub oc: Option<OcDraft>,
     pub eye_temp: Option<f32>,
     pub ext_brightness: HashMap<usize, f32>,
+    pub tiles_edit: bool,
 }
 
 pub fn value_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
@@ -267,7 +268,7 @@ pub fn build_page(
     let width = (content.w - 48.0).max(300.0);
     let top = content.y + 12.0 - scroll;
     match page {
-        "overview" => overview::build(gfx, theme, lang, state, statuses, left, top, width, mouse),
+        "overview" => overview::build(gfx, theme, lang, state, statuses, drafts, left, top, width, mouse),
         "power" => power::build(gfx, theme, lang, state, statuses, drafts, left, top, width, mouse),
         "keyboard" => keyboard::build(gfx, theme, lang, state, statuses, left, top, width, mouse),
         "display" => display::build(gfx, theme, lang, state, statuses, drafts, left, top, width, mouse),

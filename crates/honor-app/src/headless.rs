@@ -88,6 +88,7 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
             Some(sdk) => serde_json::json!({
                 "available": true,
                 "fanLevel": sdk.is_fan_level_supported(),
+                "fanLevelEnable": sdk.capabilities().fan_level_enable,
                 "fanLevelCount": sdk.fan_level_count(),
                 "fanLevelMax": sdk.fan_level_max(),
                 "systemFan": sdk.is_system_fan_supported(),

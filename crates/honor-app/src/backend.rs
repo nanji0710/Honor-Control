@@ -83,8 +83,20 @@ pub fn capabilities_json() -> Value {
     );
     let (touchpad, force_pad, gestures) = crate::devices::touchpad_capabilities();
     let (honor_services, qianxin) = crate::services::capabilities();
-    let fan_level = hnsdk.fan_level;
-    let fan_level_max = if fan_level { hnsdk.fan_level_max } else { 0 };
+    let fan_level = hnsdk.fan_level
+        || (hnsdk.available
+            && hnsdk.fan_level_enable
+            && (hnsdk.hunter_mode || hnsdk.high_performance_mode));
+    let fan_level_max = if fan_level {
+        if hnsdk.fan_level_max > 0 {
+            hnsdk.fan_level_max
+        } else {
+            let hint = read_fan_level_hint();
+            if hint > 0 { hint } else { FALLBACK_FAN_LEVEL_MAX }
+        }
+    } else {
+        0
+    };
     // HONOR's newer Hunter firmware rejects the legacy 0x0C07 noise command;
     // only offer it on platforms the SDK does not identify as Hunter/custom.
     let hunter_platform = hnsdk.available
@@ -193,6 +205,7 @@ fn display_capabilities() -> DisplayCapabilities {
 struct HnProbe {
     available: bool,
     fan_level: bool,
+    fan_level_enable: bool,
     fan_level_max: u32,
     system_fan: bool,
     high_performance_mode: bool,
@@ -251,7 +264,7 @@ fn supported_performance_modes(
 }
 
 fn parse_hnsdk_probe(value: &Value) -> Option<HnProbe> {
-    if value.get("version").and_then(Value::as_u64).unwrap_or(0) != 2 {
+    if value.get("version").and_then(Value::as_u64).unwrap_or(0) != 3 {
         return None;
     }
     let resolved_path = value
@@ -275,6 +288,10 @@ fn parse_hnsdk_probe(value: &Value) -> Option<HnProbe> {
     Some(HnProbe {
         available: value.get("available").and_then(Value::as_bool).unwrap_or(false),
         fan_level: value.get("fanLevel").and_then(Value::as_bool).unwrap_or(false),
+        fan_level_enable: value
+            .get("fanLevelEnable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         fan_level_max: value
             .get("fanLevelMax")
             .and_then(Value::as_u64)
@@ -304,6 +321,27 @@ fn parse_hnsdk_probe(value: &Value) -> Option<HnProbe> {
 
 const HN_PROBE_TTL_SECONDS: u64 = 60;
 const BIOS_PROBE_TTL_SECONDS: u64 = 24 * 3600;
+// Used only when current performance mode hides the SDK's level count; the
+// observed maximum is remembered on disk once the SDK reports it.
+const FALLBACK_FAN_LEVEL_MAX: u32 = 4;
+
+fn read_fan_level_hint() -> u32 {
+    std::fs::read_to_string(log::data_dir().join("hnsdk-fan-level-max.txt"))
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+fn save_fan_level_hint(max: u32) {
+    if max == 0 {
+        return;
+    }
+    let path = log::data_dir().join("hnsdk-fan-level-max.txt");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, max.to_string());
+}
 
 fn unix_now_seconds() -> u64 {
     std::time::SystemTime::now()
@@ -326,6 +364,7 @@ fn hnsdk_probe() -> HnProbe {
             let checked = value.get("checkedAt").and_then(Value::as_u64).unwrap_or(0);
             if now.saturating_sub(checked) < HN_PROBE_TTL_SECONDS {
                 if let Some(probe) = parse_hnsdk_probe(&value) {
+                    save_fan_level_hint(probe.fan_level_max);
                     if let Ok(mut guard) = cache.lock() {
                         *guard = Some(probe.clone());
                     }
@@ -335,9 +374,10 @@ fn hnsdk_probe() -> HnProbe {
         }
     }
     let probe = probe_hnsdk_process();
+    save_fan_level_hint(probe.fan_level_max);
     let mut value = serde_json::to_value(probe_to_json(&probe)).unwrap_or_else(|_| json!({}));
     if let Some(map) = value.as_object_mut() {
-        map.insert("version".to_string(), json!(2));
+        map.insert("version".to_string(), json!(3));
         map.insert("checkedAt".to_string(), json!(now));
     }
     let _ = std::fs::create_dir_all(log::data_dir());
@@ -352,6 +392,7 @@ fn probe_to_json(probe: &HnProbe) -> Value {
     json!({
         "available": probe.available,
         "fanLevel": probe.fan_level,
+        "fanLevelEnable": probe.fan_level_enable,
         "fanLevelMax": probe.fan_level_max,
         "systemFan": probe.system_fan,
         "highPerformanceMode": probe.high_performance_mode,
@@ -390,7 +431,7 @@ fn probe_hnsdk_process() -> HnProbe {
 fn parse_hnsdk_probe_unchecked(value: &Value) -> HnProbe {
     let mut wrapped = value.clone();
     if wrapped.get("version").and_then(Value::as_u64).is_none() {
-        wrapped["version"] = json!(2);
+        wrapped["version"] = json!(3);
     }
     parse_hnsdk_probe(&wrapped).unwrap_or_else(|| HnProbe {
         available: value.get("available").and_then(Value::as_bool).unwrap_or(false),
@@ -3162,10 +3203,17 @@ impl Backend {
                         .collect(),
                     _ => return Ok(ExecResult::failed("Invalid tiles.")),
                 };
-                let parsed: Vec<tiles::OverviewTileKind> = list
-                    .iter()
-                    .filter_map(|id| tiles::OverviewTileKind::from_id(id.trim()))
-                    .collect();
+                let mut parsed: Vec<tiles::OverviewTileKind> = Vec::new();
+                for id in list {
+                    if parsed.len() >= tiles::MAX_TILES {
+                        break;
+                    }
+                    if let Some(kind) = tiles::OverviewTileKind::from_id(id.trim()) {
+                        if !parsed.contains(&kind) {
+                            parsed.push(kind);
+                        }
+                    }
+                }
                 store::write_string(keys::OVERVIEW_TILES, &tiles::serialize(&parsed));
                 Ok(ExecResult::Applied(None))
             }
@@ -3401,22 +3449,24 @@ mod tests {
         assert!(parse_hnsdk_probe(&value).is_none());
 
         let value = json!({
-            "version": 2,
+            "version": 3,
             "available": true,
-            "fanLevel": true,
-            "fanLevelMax": 4,
+            "fanLevel": false,
+            "fanLevelEnable": true,
+            "fanLevelMax": 0,
             "highPerformanceMode": true,
-            "hunterMode": false,
+            "hunterMode": true,
             "modeFlagsAvailable": true,
             "cpuLimits": true,
             "gpuOverclock": false,
             "supportMode": 0
         });
-        let parsed = parse_hnsdk_probe(&value).expect("v2 probe");
-        assert!(parsed.fan_level);
-        assert_eq!(parsed.fan_level_max, 4);
+        let parsed = parse_hnsdk_probe(&value).expect("v3 probe");
+        assert!(!parsed.fan_level);
+        assert!(parsed.fan_level_enable);
+        assert_eq!(parsed.fan_level_max, 0);
         assert!(parsed.high_performance_mode);
-        assert!(!parsed.hunter_mode);
+        assert!(parsed.hunter_mode);
     }
 
     #[test]
