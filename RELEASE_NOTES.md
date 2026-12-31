@@ -23,7 +23,7 @@ Fixed:
 - Touchpad edge/corner gestures are re-applied at startup (firmware resets them on reconnect/resume).
 - Fan noise environment modes are hidden when HNSDK fan levels are supported; "Bind current path" asks for elevation and returns immediately when already ready; self-test report paths wrap in the card.
 - Fixed `powerAutoSwitch` state reading the wrong registry key, and eye-care/hotkey actions now route through the same tone controller/backend as the panel.
-- Fixed the tray tooltip still using the legacy product name, Overview sensor card titles showing raw translation keys, and native icon glyphs being off-centre (icons now use measured ink bounds for centring).
+- Fixed the tray tooltip still using the legacy product name, Overview sensor card titles showing raw translation keys, native icon glyphs being off-centre (icons now use measured ink bounds for centring), and checked tray toggle items (startup, eye comfort, touchscreen, refresh auto/skip, keep awake on unplug) showing the opposite state word next to the checkmark.
 
 ## Honor MagicBook Helper 3.2.0
 

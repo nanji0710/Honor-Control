@@ -973,7 +973,13 @@ pub fn remove_tray(hwnd: HWND) {
     }
 }
 
-fn localize_label(lang: Lang, id: &str, original: &str) -> String {
+fn state_word(lang: Lang, checked: bool) -> String {
+    tr(lang, if checked { "tile.stateOn" } else { "tile.stateOff" })
+}
+
+/// Toggle IDs encode the action to run (e.g. `startup:off` disables startup),
+/// so the visible state suffix must follow the current `checked` state.
+fn localize_label(lang: Lang, id: &str, original: &str, checked: bool) -> String {
     let tri = |zh: &str, en: &str, ru: &str| -> String {
         match lang {
             Lang::Zh => zh.to_string(),
@@ -1030,9 +1036,9 @@ fn localize_label(lang: Lang, id: &str, original: &str) -> String {
     if let Some(rest) = id.strip_prefix("winkey:") {
         return tr(lang, &format!("winkey.{rest}"));
     }
-    if let Some(rest) = id.strip_prefix("eyecare:") {
+    if id.starts_with("eyecare:") {
         let name = tr(lang, "display.eye.title");
-        let state = if rest == "on" { tr(lang, "tile.stateOn") } else { tr(lang, "tile.stateOff") };
+        let state = state_word(lang, checked);
         return format!("{name} · {state}");
     }
     if let Some(rest) = id.strip_prefix("eyecare_temp:") {
@@ -1041,8 +1047,8 @@ fn localize_label(lang: Lang, id: &str, original: &str) -> String {
     if let Some(rest) = id.strip_prefix("rate:") {
         return format!("{rest} Hz");
     }
-    if let Some(rest) = id.strip_prefix("refresh_auto:") {
-        return format!("{} · {}", tr(lang, "tile.refresh_rate_auto.name"), if rest == "on" { tr(lang, "tile.stateOn") } else { tr(lang, "tile.stateOff") });
+    if id.starts_with("refresh_auto:") {
+        return format!("{} · {}", tr(lang, "tile.refresh_rate_auto.name"), state_word(lang, checked));
     }
     if let Some(rest) = id.strip_prefix("battery_rate:") {
         return format!("{rest} Hz");
@@ -1050,8 +1056,8 @@ fn localize_label(lang: Lang, id: &str, original: &str) -> String {
     if let Some(rest) = id.strip_prefix("ac_rate:") {
         return format!("{rest} Hz");
     }
-    if let Some(rest) = id.strip_prefix("skip_fullscreen:") {
-        return format!("{} · {}", tr(lang, "display.refresh.skipFullscreen"), if rest == "on" { tr(lang, "tile.stateOn") } else { tr(lang, "tile.stateOff") });
+    if id.starts_with("skip_fullscreen:") {
+        return format!("{} · {}", tr(lang, "display.refresh.skipFullscreen"), state_word(lang, checked));
     }
     if let Some(rest) = id.strip_prefix("keepawake:") {
         if rest == "off" {
@@ -1063,14 +1069,14 @@ fn localize_label(lang: Lang, id: &str, original: &str) -> String {
         }
         return trf(lang, "common.minutes", &[("n", minutes.to_string())]);
     }
-    if let Some(rest) = id.strip_prefix("keepawake_unplug:") {
-        return format!("{} · {}", tr(lang, "display.keepawake.stopUnplug"), if rest == "on" { tr(lang, "tile.stateOn") } else { tr(lang, "tile.stateOff") });
+    if id.starts_with("keepawake_unplug:") {
+        return format!("{} · {}", tr(lang, "display.keepawake.stopUnplug"), state_word(lang, checked));
     }
-    if let Some(rest) = id.strip_prefix("touchscreen:") {
-        return format!("{} · {}", tr(lang, "touch.touchscreen.title"), if rest == "on" { tr(lang, "tile.stateOn") } else { tr(lang, "tile.stateOff") });
+    if id.starts_with("touchscreen:") {
+        return format!("{} · {}", tr(lang, "touch.touchscreen.title"), state_word(lang, checked));
     }
-    if let Some(rest) = id.strip_prefix("startup:") {
-        return format!("{} · {}", tr(lang, "settings.startup"), if rest == "on" { tr(lang, "tile.stateOn") } else { tr(lang, "tile.stateOff") });
+    if id.starts_with("startup:") {
+        return format!("{} · {}", tr(lang, "settings.startup"), state_word(lang, checked));
     }
     original.to_string()
 }
@@ -1101,7 +1107,7 @@ impl MenuBuild {
                     if !enabled {
                         flags |= MF_GRAYED;
                     }
-                    let text = wide(&localize_label(lang, id, label));
+                    let text = wide(&localize_label(lang, id, label, false));
                     unsafe {
                         if AppendMenuW(menu, flags, item_id as usize, PCWSTR(text.as_ptr())).is_err() {
                             return false;
@@ -1119,7 +1125,7 @@ impl MenuBuild {
                     if !enabled {
                         flags |= MF_GRAYED;
                     }
-                    let text = wide(&localize_label(lang, id, label));
+                    let text = wide(&localize_label(lang, id, label, *checked));
                     unsafe {
                         if AppendMenuW(menu, flags, item_id as usize, PCWSTR(text.as_ptr())).is_err() {
                             return false;
@@ -1133,7 +1139,7 @@ impl MenuBuild {
                     if !self.append_entries(submenu, entries, lang) {
                         return false;
                     }
-                    let text = wide(&localize_label(lang, id, label));
+                    let text = wide(&localize_label(lang, id, label, false));
                     unsafe {
                         if AppendMenuW(
                             menu,
@@ -1415,6 +1421,34 @@ mod tests {
         assert_eq!(parse_menu_id("header:backlight"), None);
         assert_eq!(parse_menu_id("bogus"), None);
         assert_eq!(parse_menu_id("rate:0"), None);
+    }
+
+    #[test]
+    fn toggle_labels_follow_checked_state_not_action_suffix() {
+        let on = tr(Lang::Zh, "tile.stateOn");
+        let off = tr(Lang::Zh, "tile.stateOff");
+        let cases = [
+            ("startup:off", "settings.startup"),
+            ("eyecare:off", "display.eye.title"),
+            ("refresh_auto:off", "tile.refresh_rate_auto.name"),
+            ("skip_fullscreen:off", "display.refresh.skipFullscreen"),
+            ("keepawake_unplug:off", "display.keepawake.stopUnplug"),
+            ("touchscreen:off", "touch.touchscreen.title"),
+        ];
+        for (id, name_key) in cases {
+            let name = tr(Lang::Zh, name_key);
+            assert_eq!(
+                localize_label(Lang::Zh, id, "", true),
+                format!("{name} · {on}"),
+                "{id} must show its checked state"
+            );
+            let on_id = id.replace(":off", ":on");
+            assert_eq!(
+                localize_label(Lang::Zh, &on_id, "", false),
+                format!("{name} · {off}"),
+                "{on_id} must show its unchecked state"
+            );
+        }
     }
 
     #[test]
