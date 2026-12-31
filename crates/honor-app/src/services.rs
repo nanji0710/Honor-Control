@@ -23,11 +23,11 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Services::{
     ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
     OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, StartServiceW,
-    SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_ACCEPT_STOP, SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
-    SERVICE_CONTROL_STOP, SERVICE_DELAYED_AUTO_START_INFO, SERVICE_DISABLED,
-    SERVICE_ERROR_IGNORE, SERVICE_QUERY_STATUS, SERVICE_START, SERVICE_START_TYPE,
-    SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOPPED, SERVICE_STOP_PENDING,
-    SERVICE_RUNNING, SERVICE_START_PENDING, ENUM_SERVICE_TYPE,
+    SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_ACCEPT_STOP, SERVICE_CHANGE_CONFIG,
+    SERVICE_CONFIG_DELAYED_AUTO_START_INFO, SERVICE_CONTROL_STOP, SERVICE_DELAYED_AUTO_START_INFO,
+    SERVICE_DISABLED, SERVICE_ERROR, SERVICE_NO_CHANGE, SERVICE_QUERY_STATUS, SERVICE_START,
+    SERVICE_START_TYPE, SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOPPED,
+    SERVICE_STOP_PENDING, SERVICE_RUNNING, SERVICE_START_PENDING, ENUM_SERVICE_TYPE,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
@@ -188,21 +188,27 @@ pub fn security_states() -> Vec<ServiceState> {
 
 fn set_start_type(name: &str, start_type: u32, delayed: bool) -> bool {
     unsafe {
-        let Ok(manager) = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) else {
-            return false;
+        let manager = match OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) {
+            Ok(manager) => manager,
+            Err(error) => {
+                log::error(&format!(
+                    "Could not open the service manager to configure {name}: {error}"
+                ));
+                return false;
+            }
         };
         let service_name = wide(name);
         let result = match OpenServiceW(
             manager,
             PCWSTR(service_name.as_ptr()),
-            0x0002 | 0x0010,
+            SERVICE_CHANGE_CONFIG | SERVICE_START,
         ) {
             Ok(service) => {
-                let changed = ChangeServiceConfigW(
+                let changed = match ChangeServiceConfigW(
                     service,
-                    ENUM_SERVICE_TYPE(0),
+                    ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE),
                     SERVICE_START_TYPE(start_type),
-                    SERVICE_ERROR_IGNORE,
+                    SERVICE_ERROR(SERVICE_NO_CHANGE),
                     PCWSTR::null(),
                     PCWSTR::null(),
                     None,
@@ -210,25 +216,41 @@ fn set_start_type(name: &str, start_type: u32, delayed: bool) -> bool {
                     PCWSTR::null(),
                     PCWSTR::null(),
                     PCWSTR::null(),
-                )
-                .is_ok();
-                let delayed_ok = if changed {
+                ) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        log::error(&format!(
+                            "Could not change the start type of service {name} to {start_type}: {error}"
+                        ));
+                        false
+                    }
+                };
+                // Delayed auto-start only applies to automatic services. Setting it
+                // for a disabled/manual service is rejected by SCM, and clearing an
+                // already-off delayed flag is unnecessary; only restore it when needed.
+                if changed && start_type == SERVICE_AUTO_START.0 && delayed {
                     let info = SERVICE_DELAYED_AUTO_START_INFO {
-                        fDelayedAutostart: delayed.into(),
+                        fDelayedAutostart: true.into(),
                     };
-                    ChangeServiceConfig2W(
+                    if let Err(error) = ChangeServiceConfig2W(
                         service,
                         SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
                         Some((&info as *const SERVICE_DELAYED_AUTO_START_INFO) as *const c_void),
-                    )
-                    .is_ok()
-                } else {
-                    false
-                };
+                    ) {
+                        log::error(&format!(
+                            "Could not restore delayed auto-start for service {name}: {error}"
+                        ));
+                    }
+                }
                 let _ = CloseServiceHandle(service);
-                changed && delayed_ok
+                changed
             }
-            Err(_) => false,
+            Err(error) => {
+                log::error(&format!(
+                    "Could not open service {name} for configuration: {error}"
+                ));
+                false
+            }
         };
         let _ = CloseServiceHandle(manager);
         result
@@ -302,17 +324,33 @@ fn stop_service(name: &str) -> bool {
 
 fn start_service(name: &str) -> bool {
     unsafe {
-        let Ok(manager) = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) else {
-            return false;
+        let manager = match OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) {
+            Ok(manager) => manager,
+            Err(error) => {
+                log::error(&format!("Could not open the service manager to start {name}: {error}"));
+                return false;
+            }
         };
         let service_name = wide(name);
         let result = match OpenServiceW(manager, PCWSTR(service_name.as_ptr()), SERVICE_START) {
             Ok(service) => {
-                let started = StartServiceW(service, None).is_ok();
+                let started = match StartServiceW(service, None) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        // ERROR_SERVICE_ALREADY_RUNNING is not a failure.
+                        if error.code().0 != (0x8007_0420u32 as i32) {
+                            log::error(&format!("Could not start service {name}: {error}"));
+                        }
+                        false
+                    }
+                };
                 let _ = CloseServiceHandle(service);
                 started
             }
-            Err(_) => false,
+            Err(error) => {
+                log::error(&format!("Could not open service {name} to start it: {error}"));
+                false
+            }
         };
         let _ = CloseServiceHandle(manager);
         result
@@ -412,15 +450,27 @@ pub fn last_operation_json() -> Option<serde_json::Value> {
     } else {
         "HONOR services disabled.".to_string()
     };
+    let text_key = if error.is_some() {
+        ""
+    } else if target == "security" {
+        if enabled {
+            "services.last.qianxinEnabled"
+        } else {
+            "services.last.qianxinDisabled"
+        }
+    } else if enabled {
+        "services.last.honorEnabled"
+    } else {
+        "services.last.honorDisabled"
+    };
     let time = timestamp
         .split('T')
         .nth(1)
         .map(|part| part.chars().take(5).collect::<String>())
         .unwrap_or_default();
-    let outcome = if parts.get(4).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0) > 0
-        || error.is_some()
-        || remaining > 0
-    {
+    // `parts[4]` is the count of processes stopped during a successful disable;
+    // only an explicit error or leftover processes make the operation a failure.
+    let outcome = if operation_failed(error, remaining) {
         "failed"
     } else {
         "applied"
@@ -429,7 +479,12 @@ pub fn last_operation_json() -> Option<serde_json::Value> {
         "time": time,
         "outcome": outcome,
         "text": text,
+        "textKey": text_key,
     }))
+}
+
+fn operation_failed(error: Option<&str>, remaining: i32) -> bool {
+    error.is_some() || remaining > 0
 }
 
 fn chrono_like_timestamp() -> String {
@@ -627,14 +682,22 @@ fn kill_processes(roots: &[String], known_names: &[&str]) -> (usize, usize) {
     (killed, remaining)
 }
 
-fn merge_saved(name: &str, start: u32, delayed: bool) {
-    let mut states = read_saved_states();
+fn merge_saved_entry(states: &mut Vec<(String, u32, bool)>, name: &str, start: u32, delayed: bool) {
     if let Some(entry) = states.iter_mut().find(|(n, _, _)| n.eq_ignore_ascii_case(name)) {
-        entry.1 = start;
-        entry.2 = delayed;
+        // Keep the first captured original state across retries. Only repair a
+        // backup that recorded the disabled marker itself (from a partial disable).
+        if entry.1 == SERVICE_DISABLED.0 && start != SERVICE_DISABLED.0 {
+            entry.1 = start;
+            entry.2 = delayed;
+        }
     } else {
         states.push((name.to_string(), start, delayed));
     }
+}
+
+fn merge_saved(name: &str, start: u32, delayed: bool) {
+    let mut states = read_saved_states();
+    merge_saved_entry(&mut states, name, start, delayed);
     write_saved_states(&states);
 }
 
@@ -659,11 +722,14 @@ fn disable_group(names: &[&str], is_security: bool) -> bool {
             log::error(&format!("Could not disable the autostart of service {name}"));
         }
     }
-    // Mark ownership only after saving each service's state.
-    if is_security {
-        store::write_bool(keys::HONOR_SECURITY_SERVICES_DISABLED, true);
-    } else {
-        store::write_bool(keys::HONOR_CORE_SERVICES_DISABLED, true);
+    // Mark ownership only when the start types were actually disabled; a
+    // failed configuration must not leave the UI stuck on "disabled".
+    if all_disabled {
+        if is_security {
+            store::write_bool(keys::HONOR_SECURITY_SERVICES_DISABLED, true);
+        } else {
+            store::write_bool(keys::HONOR_CORE_SERVICES_DISABLED, true);
+        }
     }
 
     let mut stopped_all = true;
@@ -704,6 +770,13 @@ fn disable_group(names: &[&str], is_security: bool) -> bool {
     ok
 }
 
+fn service_is_running_or_pending(name: &str) -> bool {
+    matches!(
+        service_status(name).map(|state| state.0),
+        Some(state) if state == SERVICE_RUNNING.0 || state == SERVICE_START_PENDING.0
+    )
+}
+
 fn enable_group(names: &[&str], is_security: bool) -> bool {
     let installed: Vec<&str> = names
         .iter()
@@ -715,12 +788,8 @@ fn enable_group(names: &[&str], is_security: bool) -> bool {
     }
     let saved = read_saved_states();
     let mut ok = true;
-    let mut remaining_saved: Vec<(String, u32, bool)> = saved
-        .iter()
-        .filter(|(name, _, _)| !names.iter().any(|target| target.eq_ignore_ascii_case(name)))
-        .cloned()
-        .collect();
     let mut handled = 0usize;
+    let mut start_names: Vec<&str> = Vec::new();
     let ordered: Vec<&str> = if is_security {
         installed.iter().rev().copied().collect()
     } else {
@@ -734,28 +803,53 @@ fn enable_group(names: &[&str], is_security: bool) -> bool {
             Some((_, start, delayed)) => (*start, *delayed),
             None => (SERVICE_AUTO_START.0, false),
         };
-        let restored = set_start_type(name, start, delayed);
-        if !restored {
+        if !set_start_type(name, start, delayed) {
             ok = false;
-            if let Some((_, start, delayed)) = entry {
-                remaining_saved.push((name.to_string(), *start, *delayed));
-            }
             continue;
         }
         handled += 1;
-        let should_start = start == SERVICE_AUTO_START.0 || is_security;
-        if should_start {
-            let started = start_service(name);
-            if !started {
-                let (state, _, _) = service_status(name).unwrap_or((0, 0, false));
-                if state != SERVICE_RUNNING.0 && state != SERVICE_START_PENDING.0 {
-                    ok = false;
-                }
-            }
+        if start == SERVICE_AUTO_START.0 || is_security {
+            start_names.push(name);
         }
     }
-    write_saved_states(&remaining_saved);
+
+    // Start each restored service once. A service that starts and then exits
+    // on its own (for example GuardService) is still a successful start
+    // request; only an explicit StartServiceW failure leaves it in `failed`.
+    let mut failed: Vec<&str> = Vec::new();
+    for name in &start_names {
+        if service_is_running_or_pending(name) {
+            continue;
+        }
+        if !start_service(name) && !service_is_running_or_pending(name) {
+            failed.push(name);
+        }
+    }
+    if !failed.is_empty() {
+        std::thread::sleep(Duration::from_millis(1000));
+        failed.retain(|name| {
+            if service_is_running_or_pending(name) {
+                return false;
+            }
+            if start_service(name) || service_is_running_or_pending(name) {
+                return false;
+            }
+            true
+        });
+    }
+    for name in failed {
+        ok = false;
+        let state = service_status(name).map(|status| status.0).unwrap_or(0);
+        log::error(&format!("Service {name} could not be started (state {state})"));
+    }
+
     if ok {
+        let remaining_saved: Vec<(String, u32, bool)> = saved
+            .iter()
+            .filter(|(name, _, _)| !names.iter().any(|target| target.eq_ignore_ascii_case(name)))
+            .cloned()
+            .collect();
+        write_saved_states(&remaining_saved);
         if is_security {
             store::delete_value(keys::HONOR_SECURITY_SERVICES_DISABLED);
             store::delete_value(keys::HONOR_SECURITY_SERVICES_CHANGED);
@@ -764,6 +858,7 @@ fn enable_group(names: &[&str], is_security: bool) -> bool {
             store::delete_value(keys::HONOR_CORE_SERVICES_CHANGED);
         }
     }
+    // Keep the original backup on failure so a retry can restore the same states.
     record_result(
         if is_security { "security" } else { "core" },
         true,
@@ -836,4 +931,37 @@ pub fn enable_diagnostic_service() -> Result<(), String> {
     }
     let _ = start_service("DPS");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_state_keeps_original_across_retries() {
+        let mut states = vec![("MBAMainService".to_string(), 2u32, false)];
+        merge_saved_entry(&mut states, "mbamainservice", SERVICE_DISABLED.0, false);
+        assert_eq!(states, vec![("MBAMainService".to_string(), 2, false)]);
+    }
+
+    #[test]
+    fn saved_state_repairs_disabled_marker() {
+        let mut states = vec![("GuardService".to_string(), SERVICE_DISABLED.0, false)];
+        merge_saved_entry(&mut states, "GuardService", 2, true);
+        assert_eq!(states, vec![("GuardService".to_string(), 2, true)]);
+    }
+
+    #[test]
+    fn saved_state_appends_missing_service() {
+        let mut states = Vec::new();
+        merge_saved_entry(&mut states, "OSDServer", 2, false);
+        assert_eq!(states, vec![("OSDServer".to_string(), 2, false)]);
+    }
+
+    #[test]
+    fn stopped_process_count_does_not_mark_operation_failed() {
+        assert!(!operation_failed(None, 0));
+        assert!(operation_failed(Some("failed"), 0));
+        assert!(operation_failed(None, 2));
+    }
 }

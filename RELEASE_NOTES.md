@@ -4,6 +4,7 @@ Fixed:
 
 - Dropdowns and time selectors now open reliably: the popup menu is deferred until mouse-up with capture and anchored under the clicked control instead of being opened while the mouse button is still down, where Windows could dismiss it immediately.
 - Choice tiles now measure both title and description heights and size each row to the tallest tile, so wrapped descriptions (such as the Windows key modes) no longer overflow the card.
+- Re-enabling HONOR background services now actually restores their start types and starts them again: `ChangeServiceConfigW` receives `SERVICE_NO_CHANGE` instead of the invalid service type `0`, delayed auto-start is only restored when it was enabled, failed starts are retried and the saved start-state backup is kept until recovery succeeds; disabling no longer claims success when the start-type change failed, and the stop count is no longer treated as a failed operation.
 
 ## Honor Control 3.3.2
 
